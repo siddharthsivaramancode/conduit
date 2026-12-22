@@ -1,0 +1,51 @@
+{
+  "name": "conduit",
+  "version": "0.2.0",
+  "description": "An open-source coding agent that routes between every free model API, with a terminal app and a desktop app.",
+  "type": "module",
+  "main": "desktop/main.js",
+  "bin": {
+    "conduit": "bin/conduit.js",
+    "cdt": "bin/conduit.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "ui",
+    "desktop",
+    "README.md",
+    "SECURITY.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "start": "node bin/conduit.js",
+    "app": "node bin/conduit.js app",
+    "desktop": "electron desktop/main.js",
+    "desktop:pack": "npx --yes @electron/packager@20.3.1 . Conduit --platform=win32 --arch=x64 --out=dist --overwrite --prune=true --icon=desktop/icon.ico --ignore=\"^/(?!(bin|src|ui|desktop|package\\.json|LICENSE)(/|$))\"",
+    "test": "node --test --test-force-exit test/",
+    "test:models": "node scripts/audit-models.js"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "ai",
+    "coding-agent",
+    "cli",
+    "llm",
+    "openrouter",
+    "nvidia-nim",
+    "groq",
+    "gemini",
+    "ollama",
+    "free"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/siddharthsivaramancode/conduit.git"
+  }
+}

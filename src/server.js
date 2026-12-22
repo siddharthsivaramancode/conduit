@@ -1,0 +1,390 @@
+// The desktop app: a local server on 127.0.0.1 that runs any number of chats at once and serves the window's page.
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { spawn } from 'node:child_process';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { Agent, defaultRoute } from './agent.js';
+import { PROVIDERS, byId, ready, listModels, localUp, useCustom, pruneRoute, modelAllowed, verifyProvider, keySource, keyNames } from './providers.js';
+import { wireOf } from './tui/brand.js';
+import { loadConfig, update, listSessions, loadSession, saveSession, deleteSession, configPath, HOME } from './config.js';
+import { detect, runHeadless, openWindow } from './crew.js';
+import { SHELL, killTree } from './tools.js';
+import { safePath, isInside, which, childEnv, plain, openUrl } from './safe.js';
+import { VERSION, APP } from './meta.js';
+
+const UI = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ui');
+const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.png': 'image/png' };
+const EVENTS = ['text', 'think', 'tool', 'tool_output', 'tool_done', 'permission', 'switch', 'step', 'done', 'error', 'notice', 'usage'];
+const HEADERS = {
+  'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY',
+  'cross-origin-opener-policy': 'same-origin', 'cross-origin-resource-policy': 'same-origin',
+  // Only Conduit's own files can run. Even if a model's answer slipped markup into the page, no script in it would start.
+  'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+};
+const sameText = (a, b) => { const x = Buffer.from(String(a ?? '')), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
+const MODES = ['ask', 'auto', 'plan'];
+const SKIP = new Set(['node_modules', '.git', 'dist', '.next', '__pycache__', '.venv', 'build', '.cache']);
+
+export async function startApp({ cwd = process.cwd(), open = true, port = 0, quiet = false } = {}) {
+  const token = randomBytes(32).toString('hex');
+  // The window opens with a code that works once and is swapped for the token, so the address in a process list or history is useless.
+  const codes = new Map();
+  const link = () => { const code = randomBytes(24).toString('hex'); codes.set(code, Date.now() + 10 * 60_000); return `http://127.0.0.1:${server.address().port}/#${code}`; };
+  const clients = new Set();
+  let cfg = loadConfig();
+  useCustom(cfg);
+  let project = path.resolve(cwd);
+  const chats = new Map(); // id -> Agent
+  let crewCtl = null;
+
+  const broadcast = (type, data, chat = null) => {
+    const line = `data: ${JSON.stringify({ type, chat, data })}\n\n`;
+    for (const res of clients) res.write(line);
+  };
+
+  function wire(agent) {
+    for (const e of EVENTS) agent.on(e, (d) => broadcast(e, e === 'error' ? { message: d.message } : e === 'notice' ? { message: d } : d, agent.id));
+    agent.on('done', () => broadcast('chats', chatList()));
+    agent.on('error', () => broadcast('chats', chatList()));
+    chats.set(agent.id, agent);
+    return agent;
+  }
+
+  async function newChat({ route, mode } = {}) {
+    const picked = pruneRoute(route, cfg);
+    const base = picked.length ? picked : await defaultRoute(cfg);
+    return wire(new Agent({ cwd: project, cfg, route: base.map((r) => ({ ...r })), mode: MODES.includes(mode) ? mode : MODES.includes(cfg.mode) ? cfg.mode : 'ask' }));
+  }
+
+  const routeView = (route) => route.map((r) => {
+    const p = byId(r.provider);
+    return { ...r, name: p?.name || r.provider, wire: wireOf(r.provider), ready: !!p && ready(p, cfg) };
+  });
+
+  function chatList() {
+    const open = [...chats.values()].map((a) => ({ id: a.id, title: a.title || 'New chat', busy: a.busy, open: true, updated: Date.now(), mode: a.mode, route: routeView(a.route), via: a.via || null }));
+    const saved = listSessions(project).filter((s) => !chats.has(s.id)).slice(0, 40).map(({ id, title, updated }) => ({ id, title: plain(title), updated, open: false }));
+    return [...open.filter((c) => c.title !== 'New chat' || c.busy || chats.get(c.id).messages.length), ...saved];
+  }
+
+  async function providerList() {
+    const out = [];
+    for (const p of PROVIDERS) {
+      out.push({ id: p.id, name: p.name, wire: wireOf(p.id), free: p.free, signup: p.signup, local: !!p.local, engine: p.engine || null, keyless: !!p.keyless, custom: !!p.custom, extraEnv: p.extraEnv || [],
+        ready: p.local ? await localUp(p) : ready(p, cfg), fromEnv: keySource(p, cfg) === 'env', keySource: keySource(p, cfg) });
+    }
+    return out;
+  }
+
+  async function state() {
+    return {
+      app: APP, version: VERSION, cwd: project, home: os.homedir(), config: configPath, mode: cfg.mode || 'ask',
+      defaults: { route: routeView(cfg.route?.length ? pruneRoute(cfg.route, cfg) : await defaultRoute(cfg)), helper: routeView(pruneRoute(cfg.helper || [], cfg)) },
+      providers: await providerList(),
+      crew: detect().map(({ id, name, site, installed, headless }) => ({ id, name, site, installed, headless: !!headless })),
+      chats: chatList(),
+    };
+  }
+
+  const chatOf = (id) => { const a = chats.get(id); if (!a) throw new Error('That chat is not open'); return a; };
+  const cleanRoute = (route) => pruneRoute(Array.isArray(route) ? route : [], cfg);
+
+  /** Run a program in the project folder and collect its output (capped). */
+  function run(cmd, args, { timeout = 0, max = 200_000 } = {}) {
+    return new Promise((ok) => {
+      let out = '', err = '', done = false, timer = null;
+      const finish = (code) => { if (done) return; done = true; clearTimeout(timer); ok({ code, out, err }); };
+      let child;
+      try { child = spawn(cmd, args, { cwd: project, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: childEnv(keyNames()) }); } catch (e) { return ok({ code: -1, out, err: e.message }); }
+      child.stdout.on('data', (d) => { if (out.length < max) out += String(d); });
+      child.stderr.on('data', (d) => { if (err.length < max) err += String(d); });
+      child.on('error', (e) => { err = err || e.message; finish(-1); });
+      child.on('close', (code) => finish(code));
+      if (timeout) timer = setTimeout(() => { killTree(child); err += `\n(timed out after ${Math.round(timeout / 1000)}s)`; finish(-1); }, timeout);
+    });
+  }
+
+  /**
+   * Run git in the project. A downloaded folder can carry a .git/config that names programs to run, so those hooks are
+   * switched off, and git is refused when the folder sets a content filter, which has no off switch.
+   */
+  async function git(...args) {
+    const bin = which('git', process.platform === 'win32' ? ['.exe'] : ['']);
+    if (!bin) return { code: -1, out: '', err: 'Git is not installed' };
+    const nul = process.platform === 'win32' ? 'NUL' : '/dev/null';
+    const own = await run(bin, ['config', '--local', '--name-only', '--get-regexp', '^(filter\\..*|include.*)\\.(clean|smudge|process|path)$'], { timeout: 8000 });
+    if (own.out.split('\n').some((l) => l.trim() && !/^filter\.lfs\./i.test(l.trim()))) return { code: -1, out: '', err: "This repository's git settings start other programs, so Conduit does not run git here." };
+    return run(bin, ['--literal-pathspecs', '-c', 'core.fsmonitor=false', '-c', `core.hooksPath=${nul}`, '-c', 'core.sshCommand=', ...args], { timeout: 8000, max: 400_000 });
+  }
+  /** A path from the page, checked to be inside the project after links are followed. */
+  const inProject = (p) => { const full = safePath(project, String(p || '.')); if (!isInside(project, full)) throw new Error('Outside the project'); return full; };
+
+  const api = {
+    'GET /api/state': async () => state(),
+    'GET /api/models': async (q) => { const p = byId(q.get('provider')); if (!p) throw new Error('Unknown provider'); return { models: await listModels(p, cfg) }; },
+    /** Every model you can pick right now, grouped by provider, for the model menu. */
+    'GET /api/catalog': async () => {
+      const groups = await Promise.all(PROVIDERS.map(async (p) => {
+        const ok = p.local ? await localUp(p) : ready(p, cfg);
+        const models = (ok ? await listModels(p, cfg) : p.models.slice()).filter((m) => modelAllowed(p, m));
+        return { id: p.id, name: p.name, free: p.free, ready: ok, engine: p.engine || null, local: !!p.local, signup: p.signup, models };
+      }));
+      return { groups };
+    },
+    'GET /api/files': async (q) => {
+      const dir = inProject(q.get('dir') || '.');
+      const entries = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => !SKIP.has(e.name) && !e.name.startsWith('.git'))
+        .map((e) => ({ name: e.name, dir: e.isDirectory(), path: path.relative(project, path.join(dir, e.name)).split(path.sep).join('/') }))
+        .sort((a, b) => (b.dir - a.dir) || a.name.localeCompare(b.name));
+      return { entries };
+    },
+    'GET /api/file': async (q) => {
+      const file = inProject(q.get('path') || '');
+      const { size } = fs.statSync(file);
+      if (size > 1_500_000) return { path: q.get('path'), binary: true, size };
+      const buf = fs.readFileSync(file);
+      if (buf.subarray(0, 8000).includes(0)) return { path: q.get('path'), binary: true, size: buf.length };
+      return { path: q.get('path'), text: buf.toString('utf8') };
+    },
+    'POST /api/file/save': async (b) => {
+      const file = inProject(String(b.path || ''));
+      if (!fs.existsSync(file)) throw new Error('That file does not exist');
+      if (fs.statSync(file).isDirectory()) throw new Error('That is a folder');
+      fs.writeFileSync(file, String(b.text ?? ''), 'utf8');
+      return { ok: true };
+    },
+    'GET /api/git': async () => {
+      const check = await git('rev-parse', '--is-inside-work-tree');
+      if (check.code !== 0 || check.out.trim() !== 'true') return { repo: false, files: [], reason: /settings start/.test(check.err) ? check.err : '' };
+      const [st, br] = await Promise.all([
+        git('status', '--porcelain=v1', '-z'),
+        git('branch', '--show-current'),
+      ]);
+      const parts = st.out.split('\0');
+      const files = [];
+      for (let i = 0; i < parts.length; i++) {
+        const p = parts[i];
+        if (!p || p.length < 4) continue;
+        const x = p[0], y = p[1], file = p.slice(3);
+        if (x === 'R' || x === 'C' || y === 'R' || y === 'C') i++;
+        if (x === '?' && y === '?') files.push({ path: file, status: 'N', staged: false });
+        else files.push({ path: file, status: y !== ' ' ? y : x, staged: x !== ' ' && y === ' ' });
+      }
+      return { repo: true, branch: br.out.trim() || 'HEAD', files };
+    },
+    'POST /api/git/diff': async (b) => {
+      const rel = String(b.path || '');
+      const full = inProject(rel);
+      const d = await git('diff', '--no-color', '--no-ext-diff', '--no-textconv', 'HEAD', '--', rel);
+      let text = d.out, untracked = false;
+      if (d.code !== 0 || !text.trim()) {
+        const st = await git('status', '--porcelain=v1', '-z', '--', rel);
+        if (st.out.startsWith('??')) { untracked = true; try { text = fs.readFileSync(full, 'utf8'); } catch { text = ''; } } else text = d.out;
+      }
+      return { path: rel, text, untracked };
+    },
+    'POST /api/git/revert': async (b) => {
+      const rel = String(b.path || '');
+      const full = inProject(rel);
+      const r = await git('restore', '--worktree', '--source=HEAD', '--', rel);
+      if (r.code !== 0) throw new Error((r.err || r.out).trim() || 'Could not revert this file');
+      return { ok: true };
+    },
+    'POST /api/exec': async (b) => {
+      const command = String(b.command || '').trim();
+      if (!command) throw new Error('Type a command');
+      if (command.length > 4000) throw new Error('Command is too long');
+      const r = await run(SHELL.cmd, SHELL.args(command), { timeout: 120_000 });
+      const output = (r.out + (r.err ? (r.out && !r.out.endsWith('\n') ? '\n' : '') + r.err : '')).slice(0, 200_000);
+      return { code: r.code, output };
+    },
+    'POST /api/chat/new': async (b) => { const a = await newChat({ route: cleanRoute(b.route), mode: b.mode }); broadcast('chats', chatList()); return { id: a.id, route: routeView(a.route), mode: a.mode }; },
+    'POST /api/chat/open': async (b) => {
+      if (chats.has(b.id)) return { id: b.id };
+      const s = loadSession(b.id); if (!s) throw new Error('Conversation not found');
+      const base = await defaultRoute(cfg);
+      wire(new Agent({ cwd: project, cfg, route: base.map((r) => ({ ...r })), mode: cfg.mode || 'ask', session: s }));
+      return { id: b.id };
+    },
+    'POST /api/chat/history': async (b) => { const a = chatOf(b.id); return { messages: a.messages, route: routeView(a.route), mode: a.mode, busy: a.busy, via: a.via || null, title: a.title, usage: a.usage }; },
+    'POST /api/chat/rename': async (b) => {
+      const title = String(b.title || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+      if (!title) throw new Error('Title is empty');
+      const a = chats.get(b.id);
+      if (a) { a.title = title; a.save(); }
+      else {
+        const s = loadSession(b.id);
+        if (!s) throw new Error('Conversation not found');
+        saveSession({ ...s, title, updated: Date.now() });
+      }
+      broadcast('chats', chatList());
+      return { ok: true, title };
+    },
+    'POST /api/chat/delete': async (b) => {
+      const a = chats.get(b.id);
+      if (a?.busy) throw new Error('Stop the chat first');
+      if (a) { chats.delete(b.id); for (const [pid] of a.pending) a.answer(pid, 'no'); }
+      deleteSession(b.id);
+      broadcast('chats', chatList());
+      return { ok: true };
+    },
+    'POST /api/chat/regenerate': async (b) => {
+      const a = chatOf(b.id);
+      if (a.busy) throw new Error('Still working on the last message.');
+      if (!a.messages.some((m) => m.role === 'user')) throw new Error('Nothing to run again');
+      a.regen(b.text === undefined ? undefined : String(b.text)).catch((e) => broadcast('error', { message: e.message }, a.id));
+      setTimeout(() => broadcast('chats', chatList()), 50);
+      return { ok: true };
+    },
+    'POST /api/chat/send': async (b) => {
+      const a = chatOf(b.id);
+      if (!String(b.text || '').trim()) throw new Error('Empty message');
+      a.send(String(b.text)).catch((e) => broadcast('error', { message: e.message }, a.id));
+      setTimeout(() => broadcast('chats', chatList()), 50);
+      return { ok: true };
+    },
+    'POST /api/chat/abort': async (b) => { chatOf(b.id).abort(); return { ok: true }; },
+    'POST /api/chat/answer': async (b) => { if (!['yes', 'always', 'no'].includes(b.answer)) throw new Error('Unknown answer'); chatOf(b.id).answer(String(b.pid), b.answer); return { ok: true }; },
+    'POST /api/chat/route': async (b) => {
+      const a = chatOf(b.id); a.route = cleanRoute(b.route); a.via = null;
+      if (b.remember) { cfg = update((x) => { x.route = a.route; }); for (const c of chats.values()) c.cfg = cfg; }
+      return { route: routeView(a.route) };
+    },
+    'POST /api/chat/mode': async (b) => {
+      if (!MODES.includes(b.mode)) throw new Error('Unknown mode');
+      const a = chatOf(b.id); a.mode = b.mode; cfg = update((x) => { x.mode = b.mode; }); for (const c of chats.values()) c.cfg = cfg;
+      return { mode: a.mode };
+    },
+    'POST /api/chat/close': async (b) => { const a = chats.get(b.id); if (a?.busy) throw new Error('Stop it first'); a?.save(); chats.delete(b.id); broadcast('chats', chatList()); return { ok: true }; },
+    'POST /api/defaults': async (b) => {
+      cfg = update((x) => { if (b.route) x.route = cleanRoute(b.route); if (b.helper) x.helper = cleanRoute(b.helper); });
+      for (const c of chats.values()) c.cfg = cfg;
+      return state();
+    },
+    'POST /api/key': async (b) => {
+      const p = byId(b.provider);
+      if (!p || p.keyless) throw new Error('Unknown provider');
+      cfg = update((x) => {
+        x.keys ||= {};
+        if (b.key) x.keys[p.id] = String(b.key).trim(); else delete x.keys[p.id];
+        for (const [k, v] of Object.entries(b.extra || {})) if ((p.extraEnv || []).includes(k)) (x.extra ||= {})[k] = String(v).trim();
+      });
+      if (b.key) {
+        const v = await verifyProvider(p, cfg, { timeout: 12_000 });
+        if (!v.ok) {
+          cfg = update((x) => { delete x.keys?.[p.id]; });
+          throw new Error(`${p.name}: ${v.note}`);
+        }
+      }
+      for (const c of chats.values()) c.cfg = cfg;
+      return state();
+    },
+    'POST /api/cwd': async (b) => {
+      if ([...chats.values()].some((a) => a.busy)) throw new Error('Stop the running chats first');
+      if (crewCtl) throw new Error('Stop the running hand-off first');
+      const dir = path.resolve(String(b.path || '').replace(/^~(?=$|[\\/])/, os.homedir()));
+      if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new Error('That folder does not exist');
+      for (const a of chats.values()) a.save();
+      chats.clear(); project = dir;
+      return state();
+    },
+    'POST /api/hand': async (b) => {
+      if (crewCtl) throw new Error('Another agent is already working');
+      crewCtl = new AbortController();
+      const id = 'crew-' + Date.now();
+      broadcast('crew_start', { id, agent: b.agent, task: b.task });
+      runHeadless(b.agent, String(b.task || ''), { cwd: project, signal: crewCtl.signal, onData: (d) => broadcast('crew_output', { id, data: plain(d) }) })
+        .then((code) => broadcast('crew_done', { id, code }))
+        .catch((e) => broadcast('crew_done', { id, error: e.message }))
+        .finally(() => { crewCtl = null; });
+      return { ok: true, id };
+    },
+    'POST /api/hand/stop': async () => { crewCtl?.abort(); return { ok: true }; },
+    'POST /api/open': async (b) => { openWindow(b.agent, project); return { ok: true }; },
+  };
+
+
+  const server = http.createServer((req, res) => { handle(req, res).catch(() => { try { res.destroy(); } catch {} }); });
+  server.requestTimeout = 60_000;
+
+  async function handle(req, res) {
+    const send = (code, body, type = 'application/json') => { res.writeHead(code, { ...HEADERS, 'content-type': type }); res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body)); };
+    // The exact address only: this stops another site from pointing its own name at this computer (DNS rebinding).
+    const at = server.address().port;
+    const host = req.headers.host;
+    if (host !== `127.0.0.1:${at}` && host !== `localhost:${at}`) return send(403, { error: 'Wrong address' });
+    let url; try { url = new URL(req.url, `http://${host}`); } catch { return send(400, { error: 'Bad address' }); }
+
+    if (url.pathname.startsWith('/api/')) {
+      // Requests started by another web page are refused before anything else is looked at.
+      const origin = req.headers.origin, site = req.headers['sec-fetch-site'];
+      if ((origin && origin !== `http://${host}`) || (site && site !== 'same-origin' && site !== 'none')) return send(403, { error: 'Not from here' });
+      const login = req.method === 'POST' && url.pathname === '/api/login';
+      if (!login && !sameText(req.headers['x-conduit-token'], token)) return send(401, { error: 'Missing or wrong token' });
+      if (req.method === 'GET' && url.pathname === '/api/events') {
+        if (clients.size >= 20) return send(429, { error: 'Too many windows' });
+        res.writeHead(200, { ...HEADERS, 'content-type': 'text/event-stream', connection: 'keep-alive' });
+        res.write(': hi\n\n');
+        clients.add(res);
+        const ping = setInterval(() => res.write(': ping\n\n'), 20_000);
+        res.on('close', () => { clients.delete(res); clearInterval(ping); });
+        return;
+      }
+      const name = `${req.method} ${url.pathname}`;
+      const fn = Object.hasOwn(api, name) ? api[name] : null;
+      if (!fn && !login) return send(404, { error: 'Not found' });
+      let body = {};
+      if (req.method === 'POST') {
+        if (!/^application\/json\b/i.test(req.headers['content-type'] || '')) return send(415, { error: 'Send JSON' });
+        const parts = []; let size = 0;
+        for await (const chunk of req) { size += chunk.length; if (size > (login ? 1000 : 4_000_000)) return send(413, { error: 'Too large' }); parts.push(chunk); }
+        try { body = size ? JSON.parse(Buffer.concat(parts).toString('utf8')) : {}; } catch { return send(400, { error: 'Bad JSON' }); }
+        if (!body || typeof body !== 'object' || Array.isArray(body)) return send(400, { error: 'Bad JSON' });
+      }
+      if (login) {
+        const good = codes.get(String(body.code)) > Date.now();
+        codes.delete(String(body.code));
+        return good ? send(200, { token }) : send(401, { error: 'This link was already used. Run conduit app again.' });
+      }
+      let out;
+      try { out = await fn(req.method === 'GET' ? url.searchParams : body); }
+      catch (e) { return send(400, { error: plain(e.message) }); }
+      return send(200, out);
+    }
+
+    if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, 'Not allowed', 'text/plain');
+    let file; try { file = path.resolve(UI, url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname.slice(1))); } catch { return send(400, 'Bad address', 'text/plain'); }
+    const type = TYPES[path.extname(file)];
+    if (!type || !file.startsWith(UI + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return send(404, 'Not found', 'text/plain');
+    send(200, fs.readFileSync(file), type);
+  }
+
+  await new Promise((ok, no) => { server.once('error', no); server.listen(port, '127.0.0.1', ok); });
+  if (!quiet) console.log(`\n  ${APP} is running in its own window. Keep this terminal open.\n  If no window opened, use this link once: ${link()}\n`);
+  if (open) openAppWindow(link());
+  const close = () => { for (const a of chats.values()) { a.abort(); a.save(); } crewCtl?.abort(); server.close(); server.closeAllConnections(); };
+  return { get url() { return link(); }, token, server, port: server.address().port, close };
+}
+
+/** Open the page as an app window (no tabs or address bar) with Edge or Chrome, else the default browser. */
+export function openAppWindow(url) {
+  if (process.env.CONDUIT_NO_BROWSER) return;
+  const candidates = process.platform === 'win32'
+    ? [
+      path.join(process.env['ProgramFiles(x86)'] || '', 'Microsoft/Edge/Application/msedge.exe'),
+      path.join(process.env.ProgramFiles || '', 'Microsoft/Edge/Application/msedge.exe'),
+      path.join(process.env.ProgramFiles || '', 'Google/Chrome/Application/chrome.exe'),
+      path.join(process.env.LOCALAPPDATA || '', 'Google/Chrome/Application/chrome.exe'),
+    ]
+    : process.platform === 'darwin'
+      ? ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge']
+      : ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/microsoft-edge'];
+  const browser = candidates.find((p) => path.isAbsolute(p) && fs.existsSync(p));
+  const profile = path.join(HOME, 'window');
+  if (browser) {
+    spawn(browser, [`--app=${url}`, `--user-data-dir=${profile}`, '--window-size=1440,920', '--no-first-run', '--no-default-browser-check'], { detached: true, stdio: 'ignore' }).unref();
+  } else openUrl(url);
+}

@@ -1,0 +1,150 @@
+// Conduit desktop app: a real application window (Electron) around the same local
+// server and UI the terminal `/app` command opens. Falls back to a browser app
+// window when Electron is not installed (see `conduit app` in bin/conduit.js).
+import path from 'node:path';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { app, BrowserWindow, Menu, dialog, shell } from 'electron';
+import { startApp } from '../src/server.js';
+import { APP } from '../src/meta.js';
+import { HOME } from '../src/config.js';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.join(HERE, '..');
+const SMOKE = process.env.CONDUIT_DESKTOP_SMOKE === '1';
+
+function argValue(name) {
+  const argv = process.argv;
+  for (let i = 0; i < argv.length; i++) {
+    if ((argv[i] === name || argv[i] === `--${name}`) && argv[i + 1]) return argv[i + 1];
+  }
+  return null;
+}
+
+const requestedCwd = argValue('--cwd') || argValue('-C') || process.env.CONDUIT_CWD || process.cwd();
+const cwd = path.resolve(requestedCwd);
+const port = Number(process.env.CONDUIT_PORT) || 0;
+
+app.setName(APP);
+if (process.platform === 'win32') app.setAppUserModelId('com.conduit.desktop');
+// Keep Chromium's cache and local storage next to the rest of Conduit's files.
+try { app.setPath('userData', path.join(HOME, 'desktop')); } catch {}
+
+// One window per user; opening the app again focuses the running one.
+const lock = app.requestSingleInstanceLock();
+if (!lock) {
+  app.quit();
+} else {
+  let server = null;
+  let win = null;
+  let quitting = false;
+
+  const iconPath = [path.join(HERE, 'icon.png'), path.join(HERE, 'icon.ico')].find((p) => fs.existsSync(p));
+
+  function createWindow(url) {
+    const origin = new URL(url).origin;
+    win = new BrowserWindow({
+      width: 1440,
+      height: 920,
+      minWidth: 900,
+      minHeight: 600,
+      show: false,
+      backgroundColor: '#070806',
+      title: APP,
+      icon: iconPath,
+      autoHideMenuBar: process.platform !== 'darwin',
+      // On Windows, draw our own dark title bar with the window controls over it.
+      ...(process.platform === 'win32' ? { titleBarStyle: 'hidden', titleBarOverlay: { color: '#0A0C09', symbolColor: '#C8CABD', height: 46 } } : {}),
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        webSecurity: true,
+        webviewTag: false,
+        devTools: !app.isPackaged,
+        sandbox: true,
+        spellcheck: true,
+      },
+    });
+    if (process.platform !== 'darwin' && !SMOKE) Menu.setApplicationMenu(null);
+
+    // Links in answers and provider sign-up pages open in the user's normal browser.
+    win.webContents.setWindowOpenHandler(({ url: target }) => {
+      try {
+        const u = new URL(target);
+        if (u.origin !== origin && (u.protocol === 'http:' || u.protocol === 'https:')) shell.openExternal(u.href).catch(() => {});
+      } catch {}
+      return { action: 'deny' };
+    });
+    const stay = (event, target) => {
+      try {
+        const u = new URL(target);
+        if (u.origin !== origin) {
+          event.preventDefault();
+          if (u.protocol === 'http:' || u.protocol === 'https:') shell.openExternal(target).catch(() => {});
+        }
+      } catch { event.preventDefault(); }
+    };
+    win.webContents.on('will-navigate', stay);
+    win.webContents.on('will-redirect', stay);
+    win.webContents.on('will-attach-webview', (event) => event.preventDefault());
+    // The app needs no camera, microphone, notifications or other browser permissions.
+    win.webContents.session.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+    win.webContents.session.setPermissionCheckHandler(() => false);
+    win.webContents.session.on('will-download', (event, item) => { if (!item.getURL().startsWith('blob:')) event.preventDefault(); });
+
+    win.once('ready-to-show', () => { if (!SMOKE) win.show(); });
+    win.on('closed', () => { win = null; });
+    win.loadURL(url);
+
+    if (SMOKE) {
+      win.webContents.once('did-finish-load', () => {
+        console.log('desktop-ready');
+        setTimeout(() => { quitting = true; app.quit(); }, 400);
+      });
+      win.webContents.once('did-fail-load', (_e, code, desc) => {
+        console.error(`desktop-load-failed ${code} ${desc}`);
+        quitting = true; app.exit(1);
+      });
+    }
+    return win;
+  }
+
+  app.on('second-instance', () => {
+    if (win) {
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+    }
+  });
+
+  app.whenReady().then(async () => {
+    try {
+      server = await startApp({ cwd, open: false, quiet: true, port });
+      createWindow(server.url);
+    } catch (e) {
+      console.error(e);
+      if (!SMOKE) dialog.showErrorBox(`${APP} could not start`, String(e?.message || e));
+      else console.error(`desktop-error ${e?.message || e}`);
+      quitting = true;
+      app.exit(1);
+    }
+  }).catch((e) => {
+    console.error(e);
+    quitting = true;
+    app.exit(1);
+  });
+
+  app.on('activate', () => {
+    if (!win && server && !quitting) createWindow(server.url);
+  });
+
+  app.on('window-all-closed', () => {
+    quitting = true;
+    app.quit();
+  });
+
+  app.on('before-quit', () => {
+    quitting = true;
+    try { server?.close?.(); } catch {}
+  });
+}
