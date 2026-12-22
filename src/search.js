@@ -40,6 +40,7 @@ export function searchFiles({ kind, root, pattern, glob, ignoreCase }) {
     for (const f of walk(root)) { if (re.test(f)) hits.push(f); if (hits.length >= 400) break; }
     return hits.join('\n') || 'No files matched.';
   }
+  if (kind === 'list') { const all = []; for (const f of walk(root)) { all.push(f); if (all.length >= 8000) break; } return all; }
   const re = new RegExp(pattern, ignoreCase ? 'i' : '');
   const only = glob ? match(glob) : null;
   const one = fs.statSync(root).isFile();

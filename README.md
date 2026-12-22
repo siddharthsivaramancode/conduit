@@ -74,7 +74,7 @@ conduit app
 
 ![The desktop app asking before an edit, after switching from NVIDIA NIM to Groq](docs/images/desktop.jpg)
 
-The same agent in a window, with several chats at once and a panel for changes, files and a terminal. [More about it](docs/desktop-app.md).
+The same agent in a workspace: file tree, editor tabs, search, git changes and a terminal around the chat. Pick many chats, files or changes at once, and undo a delete. [More about it](docs/desktop-app.md).
 
 ## Commands
 

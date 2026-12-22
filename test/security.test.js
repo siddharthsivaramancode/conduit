@@ -259,7 +259,7 @@ test('server: other sites, other names for this computer and other content types
   const at = `127.0.0.1:${app.port}`;
   for (const h of [{ origin: 'https://evil.example' }, { origin: 'null' }, { origin: `http://localhost:${app.port + 1}` }, { 'sec-fetch-site': 'cross-site' }, { 'sec-fetch-site': 'same-site' }, { host: 'evil.example' }, { host: '127.0.0.1' }]) assert.equal((await req('/api/state', { headers: { ...T, ...h } })).status, 403, JSON.stringify(h));
   assert.equal((await req('/api/state', { headers: { ...T, origin: `http://${at}`, 'sec-fetch-site': 'same-origin' } })).status, 200);
-  assert.equal((await post('/api/exec', { command: 'echo hi' }, { 'content-type': 'text/plain' })).status, 415);
+  assert.equal((await post('/api/term/run', { command: 'echo hi' }, { 'content-type': 'text/plain' })).status, 415);
   const r = await req('/api/state', { method: 'OPTIONS', headers: { origin: 'https://evil.example' } });
   assert.equal(r.headers['access-control-allow-origin'], undefined);
 });
@@ -275,7 +275,7 @@ test('server: a launch link works once', async () => {
 test('server: files outside the project cannot be read or written, and links do not help', async () => {
   for (const p of ['../project-private/secret.txt', 'link/secret.txt', path.join(outside, 'secret.txt'), ...(WIN ? ['\\\\evil.example\\s\\x', 'a.txt::$DATA'] : [])]) {
     const q = encodeURIComponent(p);
-    for (const r of [await req(`/api/file?path=${q}`, { headers: T }), await req(`/api/files?dir=${q}`, { headers: T }), await post('/api/file/save', { path: p, text: 'x' }), await post('/api/git/diff', { path: p }), await post('/api/git/revert', { path: p })]) assert.equal(r.status, 400, p);
+    for (const r of [await req(`/api/file?path=${q}`, { headers: T }), await req(`/api/files?dir=${q}`, { headers: T }), await post('/api/file/save', { path: p, text: 'x' }), await post('/api/git/diff', { path: p }), await post('/api/git/discard', { paths: [p] }), await post('/api/file/delete', { paths: [p] }), await post('/api/file/new', { path: p + '2' }), await post('/api/file/move', { from: p, to: 'got.txt' }), await post('/api/file/move', { from: 'a.txt', to: p + '2' })]) assert.equal(r.status, 400, p);
   }
   assert.equal(fs.readFileSync(path.join(outside, 'secret.txt'), 'utf8'), 'outside-secret');
 });
@@ -294,7 +294,13 @@ test('server: pages are sent with a strict policy, and commands run there do not
   assert.match(csp, /default-src 'none'/); assert.match(csp, /script-src 'self';/); assert.match(csp, /frame-ancestors 'none'/);
   assert.equal(r.headers['referrer-policy'], 'no-referrer');
   assert.doesNotMatch(r.body, /<script(?![^>]*src=)|\son\w+=/i);
-  const out = JSON.parse((await post('/api/exec', { command: WIN ? 'env' : 'env' })).body).output;
+  const out = await new Promise((ok, no) => {
+    let all = '';
+    const ev = http.get({ host: '127.0.0.1', port: app.port, path: '/api/events', headers: T, agent: false }, (s) => s.on('data', (d) => { all += d; if (all.includes('term_done')) { ev.destroy(); ok(all); } }));
+    ev.on('error', () => {}); setTimeout(() => no(new Error('no answer')), 15_000).unref();
+    ev.on('response', () => post('/api/term/run', { command: 'env' }));
+  });
+  assert.match(out, /PATH=/i);
   assert.doesNotMatch(out, /must_not_leak/);
 });
 

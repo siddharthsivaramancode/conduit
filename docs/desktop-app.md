@@ -1,6 +1,29 @@
 # Desktop app
 
-`conduit app` opens Conduit in its own window. It is the same agent as the terminal app, with your chats on the left, the conversation in the middle, and a panel on the right for changes, files and a terminal. Several chats can run at once, each on its own model.
+`conduit app` opens Conduit in its own window. It is the same agent as the terminal app, in a workspace with a file tree, editor tabs, search, git changes and a terminal. Several chats can run at once, each on its own model.
+
+## Find your way
+
+The strip on the left opens Chats, Files, Search and Changes. **Chat**, **Both** and **Code** at the top choose what fills the window. Drag the lines between panels to resize them; Conduit remembers the sizes.
+
+| Keys | What it does |
+| --- | --- |
+| Ctrl+P | open a file by name |
+| Ctrl+Shift+P | every command |
+| Ctrl+Shift+F | search in all files |
+| Ctrl+Shift+E, Ctrl+Shift+G | files, changes |
+| Ctrl+S, Ctrl+W, Ctrl+F | save, close the tab, find in the file |
+| Ctrl+` | terminal |
+| Ctrl+B | hide or show the side panel |
+| Ctrl+K, Shift+Tab | models, mode |
+
+When Conduit edits a file you have open, the tab updates. If you have unsaved changes there, they stay, and you choose which version to keep.
+
+## Delete many things at once
+
+Press **Select** above a list, or use Ctrl+click and Shift+click, then **Delete**. It works for chats, files and git changes. **Undo** shows for ten seconds.
+
+Deleted files and discarded changes are moved to `~/.conduit/trash` and removed after a week. If you delete a file because it holds a password, empty that folder too. Deleted chats can be undone until the message goes away; they are not kept on disk.
 
 ## Start it
 

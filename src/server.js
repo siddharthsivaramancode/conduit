@@ -12,7 +12,9 @@ import { wireOf } from './tui/brand.js';
 import { loadConfig, update, listSessions, loadSession, saveSession, deleteSession, configPath, HOME } from './config.js';
 import { detect, runHeadless, openWindow } from './crew.js';
 import { SHELL, killTree } from './tools.js';
-import { safePath, isInside, which, childEnv, plain, openUrl } from './safe.js';
+import { safePath, isInside, realPath, which, childEnv, plain, openUrl } from './safe.js';
+import { search } from './search.js';
+import { trash, restore, emptyOld } from './trash.js';
 import { VERSION, APP } from './meta.js';
 
 const UI = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ui');
@@ -39,6 +41,9 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
   let project = path.resolve(cwd);
   const chats = new Map(); // id -> Agent
   let crewCtl = null;
+  let term = null; // the command running in the terminal panel
+  const gone = new Map(); // undo id -> chats that were just deleted
+  emptyOld();
 
   const broadcast = (type, data, chat = null) => {
     const line = `data: ${JSON.stringify({ type, chat, data })}\n\n`;
@@ -66,7 +71,7 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
 
   function chatList() {
     const open = [...chats.values()].map((a) => ({ id: a.id, title: a.title || 'New chat', busy: a.busy, open: true, updated: Date.now(), mode: a.mode, route: routeView(a.route), via: a.via || null }));
-    const saved = listSessions(project).filter((s) => !chats.has(s.id)).slice(0, 40).map(({ id, title, updated }) => ({ id, title: plain(title), updated, open: false }));
+    const saved = listSessions(project).filter((s) => !chats.has(s.id)).slice(0, 500).map(({ id, title, updated }) => ({ id, title: plain(title), updated, open: false }));
     return [...open.filter((c) => c.title !== 'New chat' || c.busy || chats.get(c.id).messages.length), ...saved];
   }
 
@@ -125,6 +130,36 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
   /** A path from the page, checked to be inside the project after links are followed. */
   const inProject = (p) => { const full = safePath(project, String(p || '.')); if (!isInside(project, full)) throw new Error('Outside the project'); return full; };
 
+  /** A path the page wants to create, move or delete. The project folder itself and git's own files are off limits. */
+  const changeable = (p) => {
+    const full = inProject(p), parts = path.relative(project, full).split(path.sep);
+    if (!parts[0]) throw new Error('That is the project folder itself');
+    const real = path.relative(realPath(project), realPath(path.dirname(full))).split(path.sep);
+    if ([...parts, ...real].some((x) => /^\.git$/i.test(x))) throw new Error("Git's own files can't be changed here");
+    return full;
+  };
+  const pathList = (v) => { if (!Array.isArray(v) || !v.length || v.length > 5000) throw new Error('Choose at least one file'); return v.map(changeable); };
+  const rel = (full) => path.relative(project, full).split(path.sep).join('/');
+  const failures = (list) => list.map((x) => ({ path: rel(x.from), reason: x.reason }));
+  /** Changes when a file is written, so the editor can tell that someone else saved it. */
+  const revOf = (file) => { const s = fs.statSync(file); return `${s.mtimeMs}-${s.size}`; };
+
+  /** What differs from the last commit, with paths counted from the project folder even when that is inside a bigger repository. */
+  async function changed() {
+    const [st, pre] = await Promise.all([git('status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=dirty', '--', '.'), git('rev-parse', '--show-prefix')]);
+    if (st.code !== 0) throw new Error(st.err.trim() || 'Git is not available here');
+    const prefix = pre.out.trim(), local = (p) => (p.startsWith(prefix) ? p.slice(prefix.length) : null);
+    const parts = st.out.split('\0'), files = [];
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i]; if (p.length < 4) continue;
+      const x = p[0], y = p[1], file = local(p.slice(3)), moved = /[RC]/.test(x + y), from = moved ? local(parts[++i] || '') : null;
+      if (!file) continue;
+      if (x === '?') files.push({ path: file, status: 'N', staged: false });
+      else files.push({ path: file, status: y !== ' ' ? y : x, staged: x !== ' ' && y === ' ', from: x === 'R' ? from : null });
+    }
+    return files;
+  }
+
   const api = {
     'GET /api/state': async () => state(),
     'GET /api/models': async (q) => { const p = byId(q.get('provider')); if (!p) throw new Error('Unknown provider'); return { models: await listModels(p, cfg) }; },
@@ -139,7 +174,7 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
     },
     'GET /api/files': async (q) => {
       const dir = inProject(q.get('dir') || '.');
-      const entries = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => !SKIP.has(e.name) && !e.name.startsWith('.git'))
+      const entries = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => !SKIP.has(e.name))
         .map((e) => ({ name: e.name, dir: e.isDirectory(), path: path.relative(project, path.join(dir, e.name)).split(path.sep).join('/') }))
         .sort((a, b) => (b.dir - a.dir) || a.name.localeCompare(b.name));
       return { entries };
@@ -150,33 +185,52 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
       if (size > 1_500_000) return { path: q.get('path'), binary: true, size };
       const buf = fs.readFileSync(file);
       if (buf.subarray(0, 8000).includes(0)) return { path: q.get('path'), binary: true, size: buf.length };
-      return { path: q.get('path'), text: buf.toString('utf8') };
+      const text = buf.toString('utf8');
+      // Saving a file that is not UTF-8 as if it were would damage it, so the editor only shows it.
+      return { path: q.get('path'), text, rev: revOf(file), readOnly: !Buffer.from(text, 'utf8').equals(buf) };
     },
     'POST /api/file/save': async (b) => {
       const file = inProject(String(b.path || ''));
       if (!fs.existsSync(file)) throw new Error('That file does not exist');
       if (fs.statSync(file).isDirectory()) throw new Error('That is a folder');
+      if (b.rev && b.rev !== revOf(file)) throw new Error('This file changed on disk since you opened it');
       fs.writeFileSync(file, String(b.text ?? ''), 'utf8');
-      return { ok: true };
+      return { ok: true, rev: revOf(file) };
+    },
+    'POST /api/file/new': async (b) => {
+      const full = changeable(b.path);
+      if (fs.existsSync(full)) throw new Error('That name is already taken');
+      if (b.dir) fs.mkdirSync(full, { recursive: true });
+      else { fs.mkdirSync(path.dirname(full), { recursive: true }); fs.writeFileSync(full, '', { flag: 'wx' }); }
+      return { path: rel(full) };
+    },
+    'POST /api/file/move': async (b) => {
+      const from = changeable(b.from), to = changeable(b.to);
+      if (fs.existsSync(to) && from.toLowerCase() !== to.toLowerCase()) throw new Error('That name is already taken');
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      fs.renameSync(from, to);
+      return { path: rel(to) };
+    },
+    'POST /api/file/delete': async (b) => { const r = trash(pathList(b.paths)); return { undo: r.id, count: r.items.length, failed: failures(r.failed) }; },
+    'POST /api/undo': async (b) => {
+      const back = gone.get(b.id);
+      if (back) { gone.delete(b.id); for (const s of back) saveSession(s); broadcast('chats', chatList()); return { count: back.length }; }
+      return { count: restore(b.id, (p) => { try { changeable(p); return true; } catch { return false; } }) };
+    },
+    'GET /api/filelist': async () => ({ files: await search({ kind: 'list', root: project }) }),
+    'POST /api/search': async (b) => {
+      const q = String(b.q || '');
+      if (!q || q.length > 500) throw new Error('Type something to search for');
+      const out = await search({ kind: 'grep', root: project, pattern: b.regex ? q : q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), ignoreCase: !b.matchCase });
+      const hits = [];
+      for (const l of out.split('\n')) { const m = l.match(/^(.+?):(\d+): (.*)$/); if (m) hits.push({ path: m[1], line: +m[2], text: m[3] }); }
+      return { hits, more: hits.length >= 250 };
     },
     'GET /api/git': async () => {
       const check = await git('rev-parse', '--is-inside-work-tree');
       if (check.code !== 0 || check.out.trim() !== 'true') return { repo: false, files: [], reason: /settings start/.test(check.err) ? check.err : '' };
-      const [st, br] = await Promise.all([
-        git('status', '--porcelain=v1', '-z', '--ignore-submodules=dirty'),
-        git('branch', '--show-current'),
-      ]);
-      const parts = st.out.split('\0');
-      const files = [];
-      for (let i = 0; i < parts.length; i++) {
-        const p = parts[i];
-        if (!p || p.length < 4) continue;
-        const x = p[0], y = p[1], file = p.slice(3);
-        if (x === 'R' || x === 'C' || y === 'R' || y === 'C') i++;
-        if (x === '?' && y === '?') files.push({ path: file, status: 'N', staged: false });
-        else files.push({ path: file, status: y !== ' ' ? y : x, staged: x !== ' ' && y === ' ' });
-      }
-      return { repo: true, branch: br.out.trim() || 'HEAD', files };
+      const [files, br] = await Promise.all([changed(), git('branch', '--show-current')]);
+      return { repo: true, branch: br.out.trim() || 'HEAD', files: files.map(({ path, status, staged }) => ({ path, status, staged })) };
     },
     'POST /api/git/diff': async (b) => {
       const rel = String(b.path || '');
@@ -189,20 +243,48 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
       }
       return { path: rel, text, untracked };
     },
-    'POST /api/git/revert': async (b) => {
-      const rel = String(b.path || '');
-      const full = inProject(rel);
-      const r = await git('restore', '--worktree', '--source=HEAD', '--', rel);
-      if (r.code !== 0) throw new Error((r.err || r.out).trim() || 'Could not revert this file');
-      return { ok: true };
+    /** Put many files back to the last commit. What they held goes to the trash first, so this can be undone. */
+    'POST /api/git/discard': async (b) => {
+      pathList(b.paths);
+      const now = new Map((await changed()).map((f) => [f.path, f]));
+      const names = [...new Set(b.paths.map((p) => rel(changeable(p))))].filter((n) => now.has(n));
+      if (!names.length) throw new Error('Those files have no changes');
+      const saved = trash(names.map(changeable).filter((f) => fs.existsSync(f)));
+      // Git knows nothing about a brand-new file, so moving it away is all there is to do.
+      const back = names.filter((n) => now.get(n).status !== 'N' && !saved.failed.some((f) => rel(f.from) === n)).flatMap((n) => (now.get(n).from ? [n, now.get(n).from] : [n]));
+      for (let i = 0; i < back.length; i += 100) {
+        const r = await git('restore', '--staged', '--worktree', '--source=HEAD', '--', ...back.slice(i, i + 100));
+        if (r.code !== 0) { if (saved.id) restore(saved.id); throw new Error((r.err || r.out).trim() || 'Could not discard these changes'); }
+      }
+      return { undo: saved.id, count: names.length - saved.failed.length, failed: failures(saved.failed) };
     },
-    'POST /api/exec': async (b) => {
+    /** The terminal panel: one command at a time, shown as it prints, until it ends or is stopped. */
+    'POST /api/term/run': async (b) => {
       const command = String(b.command || '').trim();
       if (!command) throw new Error('Type a command');
       if (command.length > 4000) throw new Error('Command is too long');
-      const r = await run(SHELL.cmd, SHELL.args(command), { timeout: 120_000 });
-      const output = (r.out + (r.err ? (r.out && !r.out.endsWith('\n') ? '\n' : '') + r.err : '')).slice(0, 200_000);
-      return { code: r.code, output };
+      if (term) throw new Error('A command is already running. Stop it first.');
+      const child = term = spawn(SHELL.cmd, SHELL.args(command), { cwd: project, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: childEnv(keyNames()) });
+      let buf = '', sent = 0, timer = null;
+      const flush = () => { clearTimeout(timer); timer = null; if (buf) broadcast('term_output', { data: plain(buf) }); buf = ''; };
+      const add = (d) => { if (sent > 5_000_000) return; const t = String(d); sent += t.length; buf += t; if (sent > 5_000_000) buf += '\n(too much output, the rest is not shown)\n'; timer ||= setTimeout(flush, 60); };
+      child.stdout.on('data', add); child.stderr.on('data', add);
+      let ended = false;
+      const end = (code, error) => { if (ended) return; ended = true; flush(); if (term === child) term = null; broadcast('term_done', { code, error }); };
+      child.since = Date.now(); child.finish = end;
+      child.on('error', (e) => end(-1, e.message)); child.on('close', (code) => end(code));
+      return { ok: true };
+    },
+    'POST /api/term/stop': async () => {
+      const child = term;
+      if (!child) return { ok: true };
+      // In its first moment the shell has not started the command yet, and killing it then would leave the command behind.
+      const early = child.since + 700 - Date.now();
+      if (early > 0) await new Promise((ok) => setTimeout(ok, early));
+      killTree(child);
+      // Something it left in the background can keep the output open. The panel should not wait for that.
+      setTimeout(() => { if (term === child) { child.stdout.destroy(); child.stderr.destroy(); child.finish(-1); } }, 1500);
+      return { ok: true };
     },
     'POST /api/chat/new': async (b) => { const a = await newChat({ route: cleanRoute(b.route), mode: b.mode }); broadcast('chats', chatList()); return { id: a.id, route: routeView(a.route), mode: a.mode }; },
     'POST /api/chat/open': async (b) => {
@@ -227,12 +309,22 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
       return { ok: true, title };
     },
     'POST /api/chat/delete': async (b) => {
-      const a = chats.get(b.id);
-      if (a?.busy) throw new Error('Stop the chat first');
-      if (a) { chats.delete(b.id); for (const [pid] of a.pending) a.answer(pid, 'no'); }
-      deleteSession(b.id);
+      const ids = Array.isArray(b.ids) ? b.ids.slice(0, 5000) : [b.id];
+      if (ids.length === 1 && chats.get(ids[0])?.busy) throw new Error('Stop the chat first');
+      const kept = []; let count = 0, busy = 0;
+      for (const id of ids) {
+        const a = chats.get(id);
+        if (a?.busy) { busy++; continue; }
+        if (a) { a.save(); chats.delete(id); for (const [pid] of a.pending) a.answer(pid, 'no'); }
+        const s = loadSession(id);
+        if (s) kept.push(s);
+        if (deleteSession(id) || a) count++;
+      }
+      // Held in memory only: undo works until the app closes, and then the chats are really gone.
+      const undo = kept.length ? 'chats-' + randomBytes(8).toString('hex') : null;
+      if (undo) { gone.set(undo, kept); if (gone.size > 5) gone.delete(gone.keys().next().value); }
       broadcast('chats', chatList());
-      return { ok: true };
+      return { ok: true, undo, count, busy };
     },
     'POST /api/chat/regenerate': async (b) => {
       const a = chatOf(b.id);
@@ -288,6 +380,7 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
     'POST /api/cwd': async (b) => {
       if ([...chats.values()].some((a) => a.busy)) throw new Error('Stop the running chats first');
       if (crewCtl) throw new Error('Stop the running hand-off first');
+      if (term) throw new Error('Stop the command in the terminal first');
       const dir = path.resolve(String(b.path || '').replace(/^~(?=$|[\\/])/, os.homedir()));
       if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new Error('That folder does not exist');
       for (const a of chats.values()) a.save();
@@ -368,7 +461,7 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
   await new Promise((ok, no) => { server.once('error', no); server.listen(port, '127.0.0.1', ok); });
   if (!quiet) console.log(`\n  ${APP} is running in its own window. Keep this terminal open.\n  If no window opened, use this link once: ${link()}\n`);
   if (open) openAppWindow(link());
-  const close = () => { for (const a of chats.values()) { a.abort(); a.save(); } crewCtl?.abort(); server.close(); server.closeAllConnections(); };
+  const close = () => { for (const a of chats.values()) { a.abort(); a.save(); } crewCtl?.abort(); killTree(term); server.close(); server.closeAllConnections(); };
   return { get url() { return link(); }, token, server, port: server.address().port, close };
 }
 

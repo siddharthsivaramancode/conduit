@@ -64,7 +64,7 @@ if (!lock) {
       icon: iconPath,
       autoHideMenuBar: process.platform !== 'darwin',
       // On Windows, draw our own dark title bar with the window controls over it.
-      ...(process.platform === 'win32' ? { titleBarStyle: 'hidden', titleBarOverlay: { color: '#0A0C09', symbolColor: '#C8CABD', height: 46 } } : {}),
+      ...(process.platform === 'win32' ? { titleBarStyle: 'hidden', titleBarOverlay: { color: '#0a0a0a', symbolColor: '#c4c4c4', height: 41 } } : {}),
       webPreferences: {
         contextIsolation: true,
         nodeIntegration: false,
@@ -96,6 +96,11 @@ if (!lock) {
     };
     win.webContents.on('will-navigate', stay);
     win.webContents.on('will-redirect', stay);
+    // Without this, a window with an unsaved file would ignore its close button and say nothing.
+    win.webContents.on('will-prevent-unload', (event) => {
+      const answer = dialog.showMessageBoxSync(win, { type: 'warning', title: APP, message: 'Close without saving?', detail: 'A file in the editor has changes you have not saved.', buttons: ['Close without saving', 'Go back'], defaultId: 1, cancelId: 1, noLink: true });
+      if (answer === 0) event.preventDefault();
+    });
     win.webContents.on('will-attach-webview', (event) => event.preventDefault());
     // The app needs no camera, microphone, notifications or other browser permissions.
     win.webContents.session.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));

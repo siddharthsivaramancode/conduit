@@ -44,7 +44,7 @@
   const S = {
     st: null, chats: [], current: null, views: new Map(), catalog: null, catalogAt: 0,
     draft: { route: [], mode: 'ask' }, unread: new Set(), crew: new Map(),
-    chatQuery: '', pv: 'files', termLog: '', termIdx: -1, histIdx: -1, histDraft: '', palHl: 0, palCmds: [], palShown: [],
+    chatQuery: '', histIdx: -1, histDraft: '', palHl: 0, palCmds: [], palShown: [],
   };
 
   // ---------- server ----------
@@ -56,9 +56,11 @@
     if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
     return data;
   }
-  function toast(msg) {
+  /** A short message. With an action it stays longer, so there is time to press Undo. */
+  function toast(msg, action) {
     const t = $('#toast'); t.textContent = msg; t.hidden = false;
-    clearTimeout(toast.t); toast.t = setTimeout(() => { t.hidden = true; }, 3200);
+    if (action) { const b = h('button', 'mini'); b.type = 'button'; b.textContent = action.label; b.onclick = () => { t.hidden = true; action.run(); }; t.append(b); }
+    clearTimeout(toast.t); toast.t = setTimeout(() => { t.hidden = true; }, action ? 10_000 : 3200);
   }
 
   // ---------- names ----------
@@ -75,6 +77,13 @@
   const routeOf = () => (S.current ? view(S.current).route : S.draft.route) || [];
   const modeOf = () => (S.current ? view(S.current).mode : S.draft.mode) || 'ask';
   const fmtTokens = (n) => (n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1) + 'k' : String(n));
+
+  // ---------- the workspace around the chat ----------
+  const ide = window.createIde({
+    $, h, esc, api, toast, ICON, state: () => S.st,
+    addToPrompt(text) { const i = $('#input'); i.value += (i.value && !/\s$/.test(i.value) ? ' ' : '') + text; autosize(); if (ide.view === 'code') ide.setView('split'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); },
+    onLayout() { closePops(); },
+  });
 
   // ---------- chat views ----------
   function view(id) {
@@ -149,7 +158,7 @@
     if (diff) {
       const r = window.linediff.html(diff.old, diff.new);
       d.innerHTML = `<div class="diffbox"><div class="dh">${ICON.file}<span>${esc(diff.path || '')}</span><span class="plus">+${r.add}</span><span class="minus">−${r.del}</span><button class="mini open-file" type="button">Open</button></div>${r.html}</div>`;
-      $('.open-file', d).onclick = () => openFile(diff.path);
+      $('.open-file', d).onclick = () => ide.openFile(diff.path);
       if (rec.done.result && !rec.done.ok) d.append(Object.assign(h('pre', 'out'), { textContent: rec.done.result }));
     } else {
       const text = (rec.done ? rec.done.result : rec.out) || (rec.done ? '(no output)' : 'Running…');
@@ -424,6 +433,7 @@
   async function selectChat(id) {
     closePops();
     $('#app').classList.remove('side-open');
+    if (id && ide.view === 'code') ide.setView('split');
     S.current = id;
     S.unread.delete(id);
     $('#hello')?.setAttribute('hidden', '');
@@ -451,33 +461,55 @@
     $('#input').focus();
   }
 
+  const picker = window.createPicker(() => renderChats());
+  function dayGroup(t) {
+    const day = (d) => new Date(d).setHours(0, 0, 0, 0), ago = Math.round((day(Date.now()) - day(t)) / 86_400_000);
+    return ago <= 0 ? 'Today' : ago === 1 ? 'Yesterday' : ago < 7 ? 'This week' : ago < 31 ? 'This month' : 'Older';
+  }
   function renderChats() {
-    const ul = $('#chat-list'); ul.replaceChildren();
-    if (!S.chats.length) { ul.append(h('li', 'none', 'No chats yet')); return; }
+    const ul = $('#chat-list'), top = ul.scrollTop;
+    if (ul.querySelector('.rename')) return;
+    ul.replaceChildren();
     const q = (S.chatQuery || '').trim().toLowerCase();
-    const list = q ? S.chats.filter((c) => String(c.title || 'New chat').toLowerCase().includes(q)) : S.chats;
-    if (!list.length) { ul.append(h('li', 'none', 'No chat matches that')); return; }
+    const list = S.chats.filter((c) => !q || String(c.title || 'New chat').toLowerCase().includes(q)).sort((a, b) => (b.updated || Date.now()) - (a.updated || Date.now()));
+    const order = list.map((c) => c.id); picker.keep(order);
+    if (!list.length) ul.append(h('li', 'none', S.chats.length ? 'No chat matches that' : 'No chats yet'));
+    let group = '';
     for (const c of list) {
-      const li = h('li', 'chat-row');
+      const g = dayGroup(c.updated || Date.now());
+      if (g !== group) { group = g; ul.append(h('li', 'day', g)); }
+      const sel = picker.set.has(c.id);
+      const li = h('li', 'chat-row' + (sel ? ' sel' : ''));
       const v = S.views.get(c.id);
       const busy = v ? v.busy : c.busy;
-      const b = h('button', 'chat-item' + (c.id === S.current ? ' on' : ''), `<span class="t">${esc(c.title || 'New chat')}</span>${busy ? '<span class="spin"></span>' : S.unread.has(c.id) ? '<span class="unread"></span>' : ''}`);
-      b.type = 'button'; b.title = c.title || '';
-      b.onclick = () => selectChat(c.id).catch((e) => toast(e.message));
-      const acts = h('span', 'chat-acts');
-      const ren = h('button', 'chat-act', ICON.edit); ren.type = 'button'; ren.title = 'Rename'; ren.setAttribute('aria-label', 'Rename chat');
-      const del = h('button', 'chat-act', ICON.x); del.type = 'button'; del.title = 'Delete'; del.setAttribute('aria-label', 'Delete chat');
-      ren.onclick = (e) => { e.stopPropagation(); startRename(li, c); };
-      del.onclick = (e) => { e.stopPropagation(); deleteChat(c); };
-      acts.append(ren, del);
-      li.append(b, acts); ul.append(li);
+      const b = h('button', 'chat-item' + (c.id === S.current ? ' on' : ''), `${picker.on ? '<i class="tick"></i>' : ''}<span class="t">${esc(c.title || 'New chat')}</span>${busy ? '<span class="spin"></span>' : S.unread.has(c.id) ? '<span class="unread"></span>' : ''}`);
+      b.type = 'button'; b.title = c.title || ''; if (picker.on) b.setAttribute('aria-pressed', sel);
+      b.onclick = (e) => { if (!picker.click(e, c.id, order)) selectChat(c.id).catch((x) => toast(x.message)); };
+      b.onkeydown = (e) => { if (e.key === 'Delete') { e.preventDefault(); deleteChats(picker.set.size ? [...picker.set] : [c.id]); } else if (e.key === 'Escape' && picker.on) { e.stopPropagation(); picker.stop(); } };
+      li.oncontextmenu = (e) => {
+        const many = picker.set.size > 1 && sel ? [...picker.set] : [c.id];
+        ide.menu(e, [many.length === 1 && { label: 'Rename', run: () => startRename(li, c) }, { label: 'Select several', run: () => { picker.on = true; picker.set.add(c.id); picker.anchor = c.id; renderChats(); } }, '-', { label: many.length > 1 ? `Delete ${many.length} chats` : 'Delete', danger: true, run: () => deleteChats(many) }]);
+      };
+      li.append(b);
+      if (!picker.on) {
+        const acts = h('span', 'chat-acts');
+        const ren = h('button', 'chat-act', ICON.edit); ren.type = 'button'; ren.title = 'Rename'; ren.setAttribute('aria-label', 'Rename chat');
+        const del = h('button', 'chat-act', ICON.x); del.type = 'button'; del.title = 'Delete'; del.setAttribute('aria-label', 'Delete chat');
+        ren.onclick = (e) => { e.stopPropagation(); startRename(li, c); };
+        del.onclick = (e) => { e.stopPropagation(); deleteChats([c.id]); };
+        acts.append(ren, del); li.append(acts);
+      }
+      ul.append(li);
     }
+    $('#chats-pick').classList.toggle('on', picker.on); $('#chats-pick').disabled = !S.chats.length;
+    ide.selBar($('#chats-sel'), picker, order, [{ label: `Delete ${picker.set.size || ''}`.trim(), kind: 'danger', run: () => deleteChats([...picker.set]) }]);
+    ul.scrollTop = top;
   }
 
   function startRename(li, c) {
     if (li.querySelector('.rename')) return;
     const inp = h('input', 'rename'); inp.value = c.title || 'New chat'; inp.maxLength = 80;
-    li.classList.add('renaming'); li.replaceChildren(inp); inp.focus(); inp.select();
+    li.classList.add('renaming'); li.replaceChildren(inp); li.oncontextmenu = null; inp.focus(); inp.select();
     let done = false;
     const finish = async (save) => {
       if (done) return; done = true;
@@ -490,7 +522,7 @@
           toast('Chat renamed');
         } catch (e) { toast(e.message); }
       }
-      renderChats(); refreshChrome();
+      inp.classList.remove('rename'); renderChats(); refreshChrome();
     };
     inp.onkeydown = (e) => {
       if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); finish(true); }
@@ -499,16 +531,19 @@
     inp.onblur = () => finish(true);
   }
 
-  async function deleteChat(c) {
-    if (c.busy || S.views.get(c.id)?.busy) { toast('Stop the chat first'); return; }
-    if (!confirm(`Delete "${c.title || 'New chat'}"? Its saved history will be removed.`)) return;
+  /** Delete one chat or many. No question first, because Undo brings them back. */
+  async function deleteChats(ids) {
+    if (!ids.length) return;
     try {
-      await api('/api/chat/delete', { id: c.id });
-      S.chats = S.chats.filter((x) => x.id !== c.id);
-      S.views.get(c.id)?.el.remove(); S.views.delete(c.id);
-      if (S.current === c.id) { S.current = null; newChat(); }
+      const r = await api('/api/chat/delete', { ids });
+      const stay = new Set(ids.filter((id) => S.views.get(id)?.busy));
+      const gone = new Set(ids.filter((id) => !stay.has(id)));
+      S.chats = S.chats.filter((x) => !gone.has(x.id));
+      for (const id of gone) { S.views.get(id)?.el.remove(); S.views.delete(id); }
+      picker.stop();
+      if (gone.has(S.current)) { S.current = null; newChat(); }
       renderChats(); refreshChrome();
-      toast('Chat deleted');
+      ide.undoable(`Deleted ${r.count} chat${r.count === 1 ? '' : 's'}${r.busy ? `. ${r.busy} still working, so kept` : ''}`, r.undo);
     } catch (e) { toast(e.message); }
   }
 
@@ -532,9 +567,7 @@
     $('#model-label').textContent = first ? shortModel(first.model) : 'Pick a model';
     $('#model-btn').title = first ? `${first.model} on ${provName(first.provider)}${r.length > 1 ? `, ${r.length} models on the route` : ''} (Ctrl K)` : 'Pick a model (Ctrl K)';
     $('.mdot', $('#model-btn')).className = 'mdot' + (first && first.ready === false ? ' off' : '');
-    $('#route-chip-label').textContent = first ? `${shortModel(first.model)}${r.length > 1 ? ` +${r.length - 1}` : ''}` : 'Pick a model';
-    $('#route-chip').title = first ? `${first.model} on ${provName(first.provider)}${r.length > 1 ? `, ${r.length} models on the route` : ''} (Ctrl K)` : 'Pick a model (Ctrl K)';
-    $('.mdot', $('#route-chip')).className = 'mdot' + (first && first.ready === false ? ' off' : '');
+    $('#st-model').textContent = `${MODES[mode][0]} mode${first ? `, ${shortModel(first.model)}` : ''}`;
     const usage = v ? v.usage : null;
     const total = usage ? (usage.prompt || 0) + (usage.completion || 0) : 0;
     const chip = $('#usage-chip');
@@ -544,7 +577,6 @@
       chip.title = `This chat: prompt ${fmtTokens(usage.prompt || 0)}, reply ${fmtTokens(usage.completion || 0)}${v.context ? `, context ${fmtTokens(v.context)}` : ''}`;
     }
     $('#export-btn').disabled = !v;
-    $('#preview-toggle').classList.toggle('on', !$('#preview').hidden);
     const busy = !!v?.busy;
     $('#progress').classList.toggle('on', busy);
     const send = $('#send');
@@ -628,7 +660,8 @@
   }
   function onEvent({ type, chat, data }) {
     if (type === 'chats') { S.chats = data; for (const c of data) { const v = S.views.get(c.id); if (v && c.title) v.title = c.title; } renderChats(); if (S.current) refreshChrome(); return; }
-    if (type.startsWith('crew_')) return crewEvent(type, data);
+    if (type.startsWith('crew_')) { if (type === 'crew_done') ide.refresh(); return crewEvent(type, data); }
+    if (type.startsWith('term_')) return ide.onEvent(type, data);
     if (!chat) return;
     const v = S.views.get(chat);
     if (!v) return;
@@ -637,7 +670,7 @@
       case 'think': addThink(v, data); break;
       case 'tool': addTool(v, data); break;
       case 'tool_output': toolOutput(v, data); break;
-      case 'tool_done': toolDone(v, data); break;
+      case 'tool_done': toolDone(v, data); if (/edit|write|shell|bash|patch/.test(data.name || '')) ide.refresh(); break;
       case 'permission': permission(v, data); if (chat !== S.current) { S.unread.add(chat); renderChats(); } break;
       case 'notice': notice(v, esc(data.message || '')); break;
       case 'switch':
@@ -651,7 +684,7 @@
         { const root = v.turn?.root; v.busy = false; finishTurn(v, data);
         if (data?.via) { v.via = data.via; v.down.delete(routeKey(data.via)); if (root) paintHead(root, v.via); }
         if (chat !== S.current) S.unread.add(chat);
-        refreshChrome(); renderChats(); break; }
+        refreshChrome(); renderChats(); ide.refresh(); break; }
       case 'error':
         v.busy = false; setWorking(v, false); errorCard(v, data.message); finishTurn(v, {});
         refreshChrome(); renderChats(); break;
@@ -911,178 +944,6 @@
     return false;
   }
 
-  // ---------- workspace panel (changes, files, terminal) ----------
-  function pvTab(tab) {
-    S.pv = tab;
-    document.querySelectorAll('#pv-tabs [data-pv]').forEach((b) => b.classList.toggle('on', b.dataset.pv === tab));
-  }
-  function openPanel(tab = S.pv || 'files') {
-    const p = $('#preview'); p.hidden = false; $('#app').classList.add('preview-open');
-    pvTab(tab);
-    if (tab === 'changes') showChanges();
-    else if (tab === 'terminal') showTerminal();
-    else showPanel();
-    refreshChrome();
-  }
-  function closePanel() {
-    $('#preview').hidden = true; $('#app').classList.remove('preview-open'); refreshChrome();
-  }
-
-  async function showPanel() {
-    const p = $('#preview'); p.hidden = false; $('#app').classList.add('preview-open');
-    pvTab('files');
-    const folder = (S.st?.cwd || '').split(/[\\/]/).filter(Boolean).pop() || 'project';
-    $('#pv-title').textContent = `Files · ${folder}`;
-    const body = $('#pv-body'); body.replaceChildren();
-    const ul = h('ul', 'tree'); body.append(ul);
-    await fillTree(ul, '.');
-  }
-
-  async function showChanges() {
-    const body = $('#pv-body');
-    pvTab('changes');
-    $('#pv-title').textContent = 'Git changes';
-    body.innerHTML = '<div class="mp-empty"><span class="spin"></span> Checking changes…</div>';
-    try {
-      const g = await api('/api/git');
-      if (S.pv !== 'changes') return;
-      if (!g.repo) { body.innerHTML = `<div class="mp-empty">${esc(g.reason || 'This folder is not a git repository.')}</div>`; return; }
-      $('#pv-title').textContent = `Changes · ${g.branch}`;
-      if (!g.files.length) {
-        body.innerHTML = '<div class="pv-tools"><span class="pv-count">Working tree is clean.</span><span class="grow"></span><button class="mini" type="button" id="git-refresh">Refresh</button></div>';
-        $('#git-refresh').onclick = showChanges; return;
-      }
-      const ul = h('ul', 'glist');
-      for (const f of g.files) {
-        const li = h('li');
-        const b = h('button', 'gitem'); b.type = 'button';
-        b.innerHTML = `<span class="gstat ${esc(f.status)}">${esc(f.status)}</span><span class="gpath" title="${esc(f.path)}">${esc(f.path)}</span>${f.staged ? '<span class="badge">staged</span>' : ''}`;
-        b.onclick = () => showDiff(f.path);
-        li.append(b); ul.append(li);
-      }
-      body.replaceChildren();
-      const bar = h('div', 'pv-tools', `<span class="pv-count">${g.files.length} changed file${g.files.length === 1 ? '' : 's'}</span><span class="grow"></span><button class="mini" type="button" id="git-refresh">Refresh</button>`);
-      body.append(bar, ul);
-      $('#git-refresh').onclick = showChanges;
-    } catch (e) { body.innerHTML = `<div class="mp-empty">${esc(e.message)}</div>`; }
-  }
-
-  async function showDiff(path) {
-    const body = $('#pv-body');
-    $('#pv-title').textContent = path;
-    body.innerHTML = '<div class="mp-empty"><span class="spin"></span> Loading diff…</div>';
-    try {
-      const d = await api('/api/git/diff', { path });
-      if (S.pv !== 'changes') return;
-      const lines = String(d.text || '').split('\n');
-      const html = lines.map((l) => {
-        const cls = d.untracked ? 'add' : /^\+/.test(l) ? 'add' : /^-/.test(l) ? 'del' : /^@@/.test(l) ? 'hunk' : /^(diff |index |--- |\+\+\+ )/.test(l) ? 'meta' : '';
-        return `<span class="dline ${cls}">${esc(l) || ' '}</span>`;
-      }).join('');
-      body.innerHTML = `<div class="pv-tools"><button class="mini" type="button" id="diff-back">← Changes</button><span class="grow"></span>${d.untracked ? '<span class="badge">new file</span>' : '<button class="mini" type="button" id="diff-revert">Revert file</button>'}<button class="mini" type="button" id="diff-open">Open</button></div><pre class="difftext">${html || '<span class="dline meta">No textual diff.</span>'}</pre>`;
-      $('#diff-back').onclick = showChanges;
-      $('#diff-open').onclick = () => openFile(path, () => showDiff(path));
-      const rv = $('#diff-revert');
-      if (rv) rv.onclick = async () => {
-        if (!confirm(`Revert all changes in ${path}? This cannot be undone.`)) return;
-        try { await api('/api/git/revert', { path }); toast('File reverted'); showChanges(); }
-        catch (e) { toast(e.message); }
-      };
-    } catch (e) { body.innerHTML = `<div class="mp-empty">${esc(e.message)}</div>`; }
-  }
-
-  function showTerminal() {
-    const body = $('#pv-body');
-    pvTab('terminal');
-    const folder = (S.st?.cwd || '').split(/[\\/]/).filter(Boolean).pop() || 'project';
-    $('#pv-title').textContent = `Terminal · ${folder}`;
-    body.innerHTML = `<div class="term"><div class="pv-tools"><span class="pv-count">Runs in the project folder</span><span class="grow"></span><button class="mini" type="button" id="term-clear">Clear</button></div><pre class="term-out" id="term-out"></pre><form class="term-form" id="term-form"><span class="term-prompt">$</span><input id="term-in" autocomplete="off" spellcheck="false" placeholder="Run a command"></form></div>`;
-    const out = $('#term-out'), inp = $('#term-in');
-    out.textContent = S.termLog || '';
-    out.scrollTop = out.scrollHeight;
-    S.termIdx = -1; S.termDraft = '';
-    const hist = () => { try { return JSON.parse(localStorage.getItem('conduit.term') || '[]'); } catch { return []; } };
-    const write = (s) => { S.termLog = (S.termLog || '') + s; out.textContent = S.termLog; out.scrollTop = out.scrollHeight; };
-    $('#term-clear').onclick = () => { S.termLog = ''; out.textContent = ''; inp.focus(); };
-    $('#term-form').onsubmit = async (e) => {
-      e.preventDefault();
-      const cmd = inp.value.trim(); if (!cmd) return;
-      const hst = hist().filter((x) => x !== cmd); hst.unshift(cmd);
-      try { localStorage.setItem('conduit.term', JSON.stringify(hst.slice(0, 60))); } catch {}
-      S.termIdx = -1; S.termDraft = '';
-      inp.value = ''; inp.disabled = true;
-      write(`$ ${cmd}\n`);
-      try {
-        const r = await api('/api/exec', { command: cmd });
-        const text = String(r.output || '').replace(/\n$/, '');
-        write(text || '(no output)');
-        write(r.code === 0 ? '\n' : `\n[exit ${r.code}]\n`);
-      } catch (err) { write(`[${err.message}]\n`); }
-      inp.disabled = false; inp.focus();
-    };
-    inp.addEventListener('keydown', (e) => {
-      if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
-      const hst = hist(); if (!hst.length) return;
-      if (e.key === 'ArrowUp') {
-        if (S.termIdx === -1) { S.termDraft = inp.value; S.termIdx = 0; } else if (S.termIdx < hst.length - 1) S.termIdx++; else return;
-        e.preventDefault(); inp.value = hst[S.termIdx] || '';
-      } else {
-        if (S.termIdx === -1) return;
-        e.preventDefault();
-        if (S.termIdx > 0) { S.termIdx--; inp.value = hst[S.termIdx] || ''; }
-        else { S.termIdx = -1; inp.value = S.termDraft || ''; }
-      }
-    });
-    inp.focus();
-  }
-  async function fillTree(ul, dir) {
-    let entries = [];
-    try { entries = (await api(`/api/files?dir=${encodeURIComponent(dir)}`)).entries; } catch (e) { ul.append(h('li', 'muted', esc(e.message))); return; }
-    for (const e of entries) {
-      const li = h('li');
-      const b = h('button', '', `${e.dir ? ICON.folder : ICON.file}<span>${esc(e.name)}</span>`); b.type = 'button';
-      li.append(b); ul.append(li);
-      if (e.dir) {
-        let sub = null;
-        b.onclick = async () => { if (sub) { sub.hidden = !sub.hidden; return; } sub = h('ul'); li.append(sub); await fillTree(sub, e.path); };
-      } else b.onclick = () => openFile(e.path);
-    }
-  }
-  async function openFile(rel, back) {
-    if (!rel) return;
-    const p = $('#preview'); p.hidden = false; $('#app').classList.add('preview-open');
-    refreshChrome();
-    const cwd = (S.st?.cwd || '').replace(/\\/g, '/');
-    let rp = String(rel).replace(/\\/g, '/');
-    if (cwd && rp.toLowerCase().startsWith(cwd.toLowerCase() + '/')) rp = rp.slice(cwd.length + 1);
-    $('#pv-title').textContent = rp;
-    const body = $('#pv-body');
-    body.innerHTML = '<div class="mp-empty"><span class="spin"></span></div>';
-    try {
-      const f = await api(`/api/file?path=${encodeURIComponent(rp)}`);
-      if (f.binary) { body.innerHTML = `<div class="mp-empty">Binary file, ${f.size} bytes</div>`; return; }
-      const ext = rp.split('.').pop();
-      const lines = window.highlight(f.text, ext).split('\n');
-      body.innerHTML = `<div class="pv-tools"><button class="mini" type="button" id="pv-back">← ${back ? 'Back' : 'All files'}</button><span class="grow"></span><button class="mini" type="button" id="pv-edit-btn">Edit</button></div><pre class="pv-code">${lines.map((l, i) => `<span class="l"><i>${i + 1}</i><span>${l || ' '}</span></span>`).join('')}</pre>`;
-      $('#pv-back').onclick = back || showPanel;
-      $('#pv-edit-btn').onclick = () => editFile(rp, f.text, () => openFile(rp, back));
-    } catch (e) { body.innerHTML = `<div class="mp-empty">${esc(e.message)}</div>`; }
-  }
-
-  function editFile(rp, text, reload) {
-    const body = $('#pv-body');
-    body.innerHTML = `<div class="pv-tools"><button class="mini" type="button" id="edit-cancel">Cancel</button><span class="grow"></span><span class="badge">Editing</span><button class="btn primary" type="button" id="edit-save">Save</button></div><textarea class="pv-edit" id="pv-edit" spellcheck="false"></textarea>`;
-    const ta = $('#pv-edit'); ta.value = text;
-    $('#edit-cancel').onclick = () => reload();
-    $('#edit-save').onclick = async () => {
-      const b = $('#edit-save'); b.disabled = true; b.textContent = 'Saving…';
-      try { await api('/api/file/save', { path: rp, text: ta.value }); toast('File saved'); reload(); }
-      catch (e) { toast(e.message); b.disabled = false; b.textContent = 'Save'; }
-    };
-    ta.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); $('#edit-save').click(); } });
-    ta.focus();
-  }
-
   // ---------- settings ----------
   function openSettings(tab = 'keys') {
     closePops();
@@ -1150,11 +1011,12 @@
         <h3>About</h3><p class="muted">${esc(st.app)} ${esc(st.version)} · settings in ${esc(st.config)}</p>`;
       $('#cwd-save', body).onclick = async () => {
         try {
+          if (!(await ide.closeAll())) return;
           S.st = await api('/api/cwd', { path: $('#cwd-field', body).value });
           for (const v of S.views.values()) v.el.remove();
           S.views.clear(); S.chats = S.st.chats; S.catalog = null;
           $('#settings').close(); newChat(); renderChats(); toast('Project folder changed');
-          if (!$('#preview').hidden) showPanel();
+          ide.reset();
         } catch (e) { toast(e.message); }
       };
     }
@@ -1240,21 +1102,23 @@
     } catch (e) { toast(e.message); }
   }
 
-  function toggleSidebar() {
-    if (innerWidth <= 980) $('#app').classList.toggle('side-open');
-    else $('#app').classList.toggle('collapsed');
-  }
   function paletteCommands() {
     const v = S.current && S.views.get(S.current);
     return [
       { label: 'New chat', hint: 'Ctrl N', run: () => newChat() },
       { label: 'Pick a model', hint: 'Ctrl K', run: () => openModelPicker() },
       { label: 'Change mode', hint: 'Shift Tab', run: () => { const k = Object.keys(MODES); setMode(k[(k.indexOf(modeOf()) + 1) % k.length]); } },
-      { label: 'Show changes panel', hint: 'Git', run: () => openPanel('changes') },
-      { label: 'Show files panel', hint: 'Project files', run: () => openPanel('files') },
-      { label: 'Show terminal panel', hint: 'Run commands', run: () => openPanel('terminal') },
-      { label: 'Close workspace panel', hint: '', run: () => closePanel(), off: $('#preview').hidden },
-      { label: 'Toggle sidebar', hint: 'Ctrl B', run: () => toggleSidebar() },
+      { label: 'Open a file', hint: 'Ctrl P', run: () => openPalette('files') },
+      { label: 'New file', hint: '', run: () => ide.newFile() },
+      { label: 'Files', hint: 'Ctrl Shift E', run: () => ide.side('files') },
+      { label: 'Search in all files', hint: 'Ctrl Shift F', run: () => ide.side('search') },
+      { label: 'Changes since the last commit', hint: 'Ctrl Shift G', run: () => ide.side('changes') },
+      { label: 'Terminal', hint: 'Ctrl `', run: () => ide.terminal() },
+      { label: 'Select chats to delete', hint: '', run: () => { ide.side('chats'); picker.on = true; renderChats(); }, off: !S.chats.length },
+      { label: 'Layout: chat only', hint: '', run: () => ide.setView('chat') },
+      { label: 'Layout: code and chat', hint: '', run: () => ide.setView('split') },
+      { label: 'Layout: code only', hint: '', run: () => ide.setView('code') },
+      { label: 'Show or hide the side panel', hint: 'Ctrl B', run: () => ide.toggleSide() },
       { label: 'Regenerate last answer', hint: '', run: () => v && regenerate(v), off: !v || v.busy },
       { label: 'Export this chat as Markdown', hint: '', run: () => exportChat(), off: !v },
       { label: 'Settings: models and keys', hint: '', run: () => openSettings('keys') },
@@ -1263,24 +1127,39 @@
       { label: 'Settings: project folder', hint: '', run: () => openSettings('project') },
     ].filter((c) => !c.off);
   }
-  function openPalette() {
+  /** One box for files and commands. Typing > switches to commands. */
+  function openPalette(kind) {
     closePops();
     S.palCmds = paletteCommands(); S.palHl = 0;
     const d = $('#palette');
     if (!d.open) d.showModal();
-    $('#pal-input').value = '';
+    $('#pal-input').value = kind === 'files' ? '' : '>';
     renderPalette();
     $('#pal-input').focus();
+    S.palFiles ||= [];
+    api('/api/filelist').then((r) => { S.palFiles = r.files; if (d.open) renderPalette(); }).catch(() => {});
+  }
+  /** How well a path fits what was typed: every letter in order, better when together and in the file name. */
+  function fit(path, q) {
+    const p = path.toLowerCase(), name = p.slice(p.lastIndexOf('/') + 1);
+    if (name.startsWith(q)) return 4000 - p.length;
+    if (name.includes(q)) return 3000 - p.length;
+    if (p.includes(q)) return 2000 - p.length;
+    let i = 0; for (const ch of p) if (ch === q[i]) i++;
+    return i === q.length ? 1000 - p.length : 0;
   }
   function renderPalette() {
-    const q = $('#pal-input').value.trim().toLowerCase();
-    const list = S.palCmds.filter((c) => !q || c.label.toLowerCase().includes(q));
+    const raw = $('#pal-input').value.trim(), cmds = raw.startsWith('>');
+    const q = (cmds ? raw.slice(1).trim() : raw).toLowerCase().replace(/\\/g, '/');
+    const list = cmds
+      ? S.palCmds.filter((c) => !q || c.label.toLowerCase().includes(q))
+      : (S.palFiles || []).map((p) => [p, q ? fit(p, q) : 1]).filter((x) => x[1] > 0).sort((a, b) => b[1] - a[1]).slice(0, 60).map(([p]) => ({ label: p.slice(p.lastIndexOf('/') + 1), hint: p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '', dir: true, run: () => ide.openFile(p) }));
     S.palShown = list;
     if (S.palHl >= list.length) S.palHl = Math.max(0, list.length - 1);
     const el = $('#pal-list');
     el.innerHTML = list.length
-      ? list.map((c, i) => `<button class="pal-item${i === S.palHl ? ' hl' : ''}" type="button" data-i="${i}"><span class="ot">${esc(c.label)}</span>${c.hint ? `<kbd>${esc(c.hint)}</kbd>` : ''}</button>`).join('')
-      : '<div class="mp-empty">No command matches that.</div>';
+      ? list.map((c, i) => `<button class="pal-item${i === S.palHl ? ' hl' : ''}" type="button" data-i="${i}"><span class="ot">${esc(c.label)}</span>${c.hint ? (c.dir ? `<span class="gdir">${esc(c.hint)}</span>` : `<kbd>${esc(c.hint)}</kbd>`) : ''}</button>`).join('')
+      : `<div class="mp-empty">${cmds ? 'No command matches that.' : 'No file matches that. Type &gt; for commands.'}</div>`;
     el.querySelectorAll('.pal-item').forEach((b) => {
       b.onmousemove = () => { S.palHl = +b.dataset.i; el.querySelectorAll('.pal-item').forEach((x, i) => x.classList.toggle('hl', i === S.palHl)); };
       b.onclick = () => runPalette(+b.dataset.i);
@@ -1312,34 +1191,23 @@
     input.addEventListener('blur', () => setTimeout(() => { $('#mention-pop').hidden = true; }, 120));
     $('#mode-btn').onclick = openModeMenu;
     $('#model-btn').onclick = openModelPicker;
-    $('#route-chip').onclick = openModelPicker;
+    $('#st-model').onclick = openModelPicker;
     $('#scroll').addEventListener('scroll', updateJump, { passive: true });
-    document.addEventListener('pointermove', (e) => {
-      if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-      const art = $('#hello:not([hidden]) .hello-art'); if (!art) return;
-      const rect = $('.main').getBoundingClientRect();
-      const x = Math.max(-1, Math.min(1, (e.clientX - (rect.left + rect.width * .68)) / (rect.width * .52)));
-      const y = Math.max(-1, Math.min(1, (e.clientY - (rect.top + rect.height * .42)) / (rect.height * .52)));
-      art.style.setProperty('--px', x.toFixed(3)); art.style.setProperty('--py', y.toFixed(3));
-    }, { passive: true });
     $('#jump').onclick = () => stick(true);
     $('#mention-btn').onclick = () => { const i = $('#input'); const pos = i.selectionStart; const pre = i.value.slice(0, pos); i.value = pre + (pre && !/\s$/.test(pre) ? ' @' : '@') + i.value.slice(pos); i.focus(); const np = pos + (pre && !/\s$/.test(pre) ? 2 : 1); i.setSelectionRange(np, np); checkMention(); };
     $('#model-search').addEventListener('input', renderPicker);
     $('#model-search').addEventListener('keydown', pickerKeys);
     $('#mp-default').onclick = useForNewChats;
     $('#new-chat').onclick = newChat;
+    $('#chats-pick').onclick = () => { if (picker.on) picker.stop(); else { picker.on = true; renderChats(); } };
+    $('#quick-btn').onclick = () => openPalette('files');
     $('#settings-btn').onclick = () => openSettings('keys');
     $('#folder-btn').onclick = () => openSettings('project');
     $('#settings-close').onclick = () => $('#settings').close();
     document.querySelectorAll('#tabs [data-tab]').forEach((b) => { b.onclick = () => showTab(b.dataset.tab); });
-    $('#collapse').onclick = () => $('#app').classList.add('collapsed');
-    $('#expand').onclick = () => { if (innerWidth <= 980) $('#app').classList.toggle('side-open'); else $('#app').classList.remove('collapsed'); };
-    $('#preview-toggle').onclick = () => { if ($('#preview').hidden) openPanel(S.pv || 'files'); else closePanel(); };
-    $('#pv-close').onclick = closePanel;
-    document.querySelectorAll('#pv-tabs [data-pv]').forEach((b) => { b.onclick = () => openPanel(b.dataset.pv); });
     $('#chat-search').addEventListener('input', (e) => { S.chatQuery = e.target.value; renderChats(); });
     $('#export-btn').onclick = exportChat;
-    $('#palette-btn').onclick = openPalette;
+    $('#palette-btn').onclick = () => openPalette();
     const pin = $('#pal-input');
     pin.addEventListener('input', () => { S.palHl = 0; renderPalette(); });
     pin.addEventListener('keydown', (e) => {
@@ -1356,18 +1224,19 @@
     });
     document.addEventListener('mousedown', (e) => {
       if (!e.target.closest('.pop, #model-btn, #mode-btn')) { $('#model-pop').hidden = true; $('#mode-pop').hidden = true; $('#model-btn').classList.remove('on'); $('#mode-btn').classList.remove('on'); }
-      if (innerWidth <= 980 && !e.target.closest('.side, #expand')) $('#app').classList.remove('side-open');
+      if (innerWidth <= 980 && !e.target.closest('.side, .rail, .menu, .toast') && $('#app').classList.contains('side-open')) ide.toggleSide();
     });
     S.typedAt = 0;
     document.addEventListener('keydown', () => { S.typedAt = Date.now(); }, true);
     document.addEventListener('keydown', (e) => {
-      if ($('#settings').open || $('#handoff').open || $('#palette').open) return;
+      if ($('#settings').open || $('#handoff').open || $('#palette').open || $('#ask').open) return;
+      if (ide.keys(e)) return;
       const mod = e.ctrlKey || e.metaKey;
       if (mod && e.shiftKey && e.key.toLowerCase() === 'p') { e.preventDefault(); openPalette(); return; }
       if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); openModelPicker(); return; }
-      if (mod && e.key.toLowerCase() === 'b') { e.preventDefault(); toggleSidebar(); return; }
+      if (mod && !e.shiftKey && e.key.toLowerCase() === 'p') { e.preventDefault(); openPalette('files'); return; }
       if (mod && e.key.toLowerCase() === 'n') { e.preventDefault(); newChat(); return; }
-      if (e.key === 'Tab' && e.shiftKey && !e.target.closest('.pop')) { e.preventDefault(); const k = Object.keys(MODES); setMode(k[(k.indexOf(modeOf()) + 1) % k.length]); return; }
+      if (e.key === 'Tab' && e.shiftKey && (e.target === document.body || e.target === $('#input'))) { e.preventDefault(); const k = Object.keys(MODES); setMode(k[(k.indexOf(modeOf()) + 1) % k.length]); return; }
       const v = S.current && S.views.get(S.current);
       const perm = v && [...v.el.querySelectorAll('.perm')].pop();
       if (perm && !e.target.closest('.pop') && (e.target === document.body || e.target.closest('.perm') || (e.target === $('#input') && !$('#input').value))) {
@@ -1375,7 +1244,8 @@
         if (e.key === 'Enter') { e.preventDefault(); perm.querySelector('[data-a="yes"]').click(); return; }
         if (e.key === 'Escape') { e.preventDefault(); perm.querySelector('[data-a="no"]').click(); return; }
       }
-      if (e.key === 'Escape') {
+      // Escape in the editor or a side panel is about that place, not about stopping the chat.
+      if (e.key === 'Escape' && (e.target === document.body || e.target.closest('.main'))) {
         if (document.querySelector('.pop:not([hidden])')) { closePops(); return; }
         if (v?.busy) { e.preventDefault(); stop(); }
       }
@@ -1397,7 +1267,7 @@
     S.chats = S.st.chats;
     connect();
     newChat();
-    renderChats();
+    renderChats(); ide.refresh(true);
     loadCatalog().catch(() => {});
     setInterval(async () => { try { const st = await api('/api/state'); S.st = st; if (!S.current) showHello(); refreshChrome(); } catch {} }, 60_000);
   }
