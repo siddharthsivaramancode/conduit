@@ -22,8 +22,10 @@ Your messages, and any file, search result or command output the model looks at,
 - **The desktop app's local server** listens on `127.0.0.1` only. It checks the Host and Origin of each request and needs a token that is handed over once, at launch.
 - **Web pages.** Fetches refuse private and local addresses, and are limited in size and time.
 - **OpenCode** is given a fixed list of tools. Anything not on the list, including its browser scripting tool, is refused.
-- **`conduit mcp`** can only read. It has no tool to edit, run or fetch, and refuses your home folder and settings folders.
+- **`conduit mcp`** can read a project and add notes to its shared board. It has no tool to edit your files, run or fetch, and refuses your home folder and settings folders.
 - **No runtime dependencies**, so there is no npm supply chain behind the terminal app.
+- **Claude Code chats** are read only after you connect them, and shown only in the app. A chat reaches a model only if you put it in a message and send it.
+- **Claude Code as a teammate** starts without a terminal, web access, your connectors or a project's own settings. It can change files only when you tick the box for that job.
 
 ## What does not protect you
 
@@ -31,3 +33,5 @@ Your messages, and any file, search result or command output the model looks at,
 - **Prompt injection is not solved.** Text in a file or web page can try to steer the model. Conduit tells the model to treat such text as information and keeps the permission checks outside the model, but read what you approve.
 - **Other agents you start from Conduit** follow their own rules, not these.
 - Programs already running as your user can read your saved keys.
+- **The shared board is sent to agents.** Recent notes go with every team job, to that agent's provider. A misled agent could write a misleading note; notes are marked as information, which helps but is no guarantee.
+- **Other agents, such as OpenCode or Gemini CLI, follow their own rules** when you give them a team job, and may run commands.

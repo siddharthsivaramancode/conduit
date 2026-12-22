@@ -22,6 +22,8 @@ Remove it with `claude mcp remove conduit -s user`.
 | --- | --- |
 | `ask` | Runs one job on the best free model that is ready. Takes `task`, and optionally `folder` (an absolute project path) and `model`. |
 | `models` | Lists the models that are ready, in the order they are tried. |
+| `team_read` | Reads the project's shared board. |
+| `team_post` | Adds a note to it. A note can't be signed as you. |
 
 Good jobs: "summarise these logs", "list every place that writes to the database", "draft a commit message for this change", "what does this module export".
 
@@ -29,7 +31,7 @@ Leave out anything private, and anything where a wrong answer is costly. Free mo
 
 ## Limits
 
-- It can read and search one folder. It has no way to edit files, run commands or open web pages.
+- It can read and search one folder, and add notes to the shared board in Conduit's own folder. It has no way to edit your files, run commands or open web pages.
 - It refuses whole drives, your home folder, and settings folders such as `~/.ssh`.
 - Files that usually hold passwords are refused, because nobody is there to say yes.
 - A job stops after 4 minutes, and 4 jobs can run at once.

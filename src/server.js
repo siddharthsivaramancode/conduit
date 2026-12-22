@@ -15,6 +15,8 @@ import { SHELL, killTree } from './tools.js';
 import { safePath, isInside, realPath, which, childEnv, plain, openUrl } from './safe.js';
 import { search } from './search.js';
 import { trash, restore, emptyOld } from './trash.js';
+import { actOf, brain, followClaude, hasClaude, inProject as onMap, recall } from './brain.js';
+import { boardFile, brief, claudePath, clearBoard, post, readBoard, runClaude } from './team.js';
 import { VERSION, APP } from './meta.js';
 
 const UI = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ui');
@@ -42,6 +44,9 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
   const chats = new Map(); // id -> Agent
   let crewCtl = null;
   let term = null; // the command running in the terminal panel
+  const jobs = new Map(); // team job id -> { view, stop }
+  const edits = new Map(); // project path -> { who, name, at }, to notice two agents in one file
+  let unfollow = null, watched = null;
   const gone = new Map(); // undo id -> chats that were just deleted
   emptyOld();
 
@@ -50,7 +55,74 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
     for (const res of clients) res.write(line);
   };
 
+  // ---------- the team space ----------
+  const CLAUDE_WIRE = '#EFE6D5';
+  const board = () => broadcast('team_board', readBoard(project));
+  /** Tell the map what an agent just did. Two agents changing one file is worth a warning on the board. */
+  function act(who, a) {
+    const file = onMap(project, a.file);
+    broadcast('team_act', { ...who, kind: a.kind, file, text: a.text, at: Date.now() });
+    if (a.kind !== 'edit' || !file) return;
+    const last = edits.get(file);
+    if (last && last.id !== who.id && Date.now() - last.at < 10 * 60_000 && last.warned !== who.id) {
+      post(project, { from: 'Conduit', kind: 'clash', text: `${who.name} and ${last.name} both changed ${file} in the last 10 minutes. Check that one did not undo the other.` });
+      board();
+      edits.set(file, { id: who.id, name: who.name, at: Date.now(), warned: last.id });
+    } else edits.set(file, { id: who.id, name: who.name, at: Date.now(), warned: last?.id === who.id ? last.warned : undefined });
+  }
+  const jobList = () => [...jobs.values()].map((j) => j.view);
+  function jobChanged(j, change) { Object.assign(j.view, change); broadcast('team_jobs', jobList()); }
+  function follow() {
+    unfollow?.(); unfollow = null;
+    if (watched) fs.unwatchFile(watched, board);
+    watched = boardFile(project); fs.watchFile(watched, { interval: 1000, persistent: false }, board);
+    if (cfg.brain?.claude) unfollow = followClaude(project, (c, a) => { if (![...jobs.values()].some((j) => j.session && c.id === 'claude-' + j.session)) act({ id: c.id, name: 'Claude Code', wire: CLAUDE_WIRE }, a); });
+  }
+  function agentList() {
+    const out = [{ id: 'claude', name: 'Claude Code', note: 'Uses your Claude plan', wire: CLAUDE_WIRE, ready: !!claudePath(), edits: 'files only' }];
+    return defaultRoute(cfg).then((route) => {
+      for (const r of route.slice(0, 8)) { const p = byId(r.provider); out.push({ id: `conduit:${r.provider}/${r.model}`, name: r.model.split('/').pop().replace(/[:-]free$/, ''), note: p?.name || r.provider, wire: wireOf(r.provider), ready: true, edits: 'asks first' }); }
+      for (const c of detect()) if (c.installed && c.headless) out.push({ id: 'crew:' + c.id, name: c.name, note: 'Follows its own rules', wire: '#D0D0D0', ready: true, edits: 'own rules' });
+      return out;
+    });
+  }
+  async function startJob({ agent: id, task, edit }) {
+    if ([...jobs.values()].filter((j) => j.view.state === 'working').length >= 4) throw new Error('Four agents are already working. Wait for one, or stop it.');
+    const who = (await agentList()).find((a) => a.id === id && a.ready);
+    if (!who) throw new Error('That agent is not ready');
+    if (id.startsWith('crew:') && !edit) throw new Error(`${who.name} cannot be held to reading only. Allow edits to use it.`);
+    const jid = randomBytes(6).toString('hex'), ctl = new AbortController();
+    const me = { id: jid, name: who.name, wire: who.wire }, job = { view: { id: jid, name: who.name, wire: who.wire, task: plain(task).slice(0, 200), edit, state: 'working', at: Date.now(), chat: null, last: '' }, stop: () => ctl.abort() };
+    const full = brief(project, task);
+    let run;
+    if (id === 'claude') run = runClaude(full, { cwd: project, edit, signal: ctl.signal, onAct: (a) => { jobChanged(job, { last: onMap(project, a.file) || (a.file ? 'A file outside the project' : a.text || a.kind) }); act(me, a); }, onText: () => {} }).then((r) => { job.session = r.session; return r.text; });
+    else if (id.startsWith('crew:')) { let out = ''; run = runHeadless(id.slice(5), full, { cwd: project, signal: ctl.signal, onData: (d) => { out = (out + plain(d)).slice(-20_000); } }).then((code) => { if (ctl.signal.aborted) throw new Error('Stopped'); if (code) throw new Error(`It stopped with exit code ${code}.`); return out.trim().slice(-2500); }); }
+    else {
+      const key = id.slice(8), at = key.indexOf('/'), pick = { provider: key.slice(0, at), model: key.slice(at + 1) };
+      const rest = (await defaultRoute(cfg)).filter((r) => r.provider !== pick.provider || r.model !== pick.model);
+      const a = await newChat({ route: [pick, ...rest], mode: edit ? 'ask' : 'plan' });
+      a.title = plain(task).slice(0, 60); a.jobAs = me; job.view.chat = a.id; job.stop = () => a.abort();
+      a.on('permission', (p) => jobChanged(job, { state: 'asking', last: `Wants to ${p.kind === 'run' ? 'run' : p.kind === 'write' ? 'change' : 'open'} ${String(p.target).slice(0, 100)}` }));
+      a.on('tool_done', () => { if (job.view.state === 'asking') jobChanged(job, { state: 'working' }); });
+      a.on('step', (s) => { if (s?.via && s.via.model !== pick.model) { me.wire = wireOf(s.via.provider); me.name = s.via.model.split('/').pop().replace(/[:-]free$/, ''); jobChanged(job, { name: me.name, wire: me.wire }); } });
+      run = new Promise((ok, no) => {
+        a.once('done', (d) => (d?.aborted ? no(new Error('Stopped')) : ok(String(a.messages.findLast((m) => m.role === 'assistant' && m.content)?.content || ''))));
+        a.once('error', (e) => no(new Error(e.message)));
+        a.send(full).catch(no);
+      });
+      setTimeout(() => broadcast('chats', chatList()), 50);
+    }
+    for (const [k, j] of jobs) if (jobs.size > 12 && j.view.state !== 'working' && j.view.state !== 'asking') jobs.delete(k);
+    jobs.set(jid, job); jobChanged(job, {});
+    const home = project;
+    run.then((text) => { if (text.trim()) post(home, { from: me.name, kind: 'result', text }); jobChanged(job, { state: 'done', last: '' }); }, (e) => jobChanged(job, { state: e.message === 'Stopped' ? 'stopped' : 'failed', last: plain(e.message) }))
+      .finally(() => { board(); broadcast('team_act', { ...me, kind: 'gone', at: Date.now() }); });
+    return job.view;
+  }
+
   function wire(agent) {
+    agent.on('tool', (d) => { if (d.name !== 'task') act(agent.jobAs || { id: agent.id, name: String(agent.via?.model || agent.route[0]?.model || 'Conduit').split('/').pop().replace(/[:-]free$/, ''), wire: wireOf(agent.via?.provider || agent.route[0]?.provider) }, actOf(String(d.name), { path: d.target })); });
+    for (const e of ['done', 'error']) agent.on(e, () => { if (!agent.jobAs) broadcast('team_act', { id: agent.id, kind: 'gone', at: Date.now() }); });
     for (const e of EVENTS) agent.on(e, (d) => broadcast(e, e === 'error' ? { message: d.message } : e === 'notice' ? { message: d } : d, agent.id));
     agent.on('done', () => broadcast('chats', chatList()));
     agent.on('error', () => broadcast('chats', chatList()));
@@ -380,11 +452,12 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
     'POST /api/cwd': async (b) => {
       if ([...chats.values()].some((a) => a.busy)) throw new Error('Stop the running chats first');
       if (crewCtl) throw new Error('Stop the running hand-off first');
+      if (jobList().some((j) => /working|asking/.test(j.state))) throw new Error('Stop the working agents first');
       if (term) throw new Error('Stop the command in the terminal first');
       const dir = path.resolve(String(b.path || '').replace(/^~(?=$|[\\/])/, os.homedir()));
       if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new Error('That folder does not exist');
       for (const a of chats.values()) a.save();
-      chats.clear(); project = dir;
+      chats.clear(); jobs.clear(); edits.clear(); project = dir; follow();
       return state();
     },
     'POST /api/hand': async (b) => {
@@ -399,6 +472,19 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
       return { ok: true, id };
     },
     'POST /api/hand/stop': async () => { crewCtl?.abort(); return { ok: true }; },
+    'GET /api/brain': async (q) => ({ ...(await brain(project, { claude: !!cfg.brain?.claude, q: String(q.get('q') || '').slice(0, 200) })), claude: { found: hasClaude(), on: !!cfg.brain?.claude } }),
+    'GET /api/brain/chat': async (q) => recall(project, String(q.get('id')), { claude: !!cfg.brain?.claude }),
+    'POST /api/brain/claude': async (b) => { cfg = update((x) => { (x.brain ||= {}).claude = b.on === true; }); for (const c of chats.values()) c.cfg = cfg; follow(); return { on: cfg.brain.claude }; },
+    'GET /api/team': async () => ({ agents: await agentList(), jobs: jobList(), board: readBoard(project) }),
+    'POST /api/team/run': async (b) => {
+      const task = String(b.task || '').trim();
+      if (!task) throw new Error('Write the job first');
+      if (task.length > 50_000) throw new Error('That job is too long. Point to files instead of pasting them.');
+      return startJob({ agent: String(b.agent), task, edit: b.edit === true });
+    },
+    'POST /api/team/stop': async (b) => { const j = jobs.get(String(b.id)); if (!j) throw new Error('That job is gone'); j.stop(); return { ok: true }; },
+    'POST /api/team/post': async (b) => { const n = post(project, { from: 'You', text: String(b.text || '') }); board(); return n; },
+    'POST /api/team/clear': async () => { clearBoard(project); board(); return { ok: true }; },
     'POST /api/open': async (b) => { openWindow(b.agent, project); return { ok: true }; },
   };
 
@@ -461,7 +547,8 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
   await new Promise((ok, no) => { server.once('error', no); server.listen(port, '127.0.0.1', ok); });
   if (!quiet) console.log(`\n  ${APP} is running in its own window. Keep this terminal open.\n  If no window opened, use this link once: ${link()}\n`);
   if (open) openAppWindow(link());
-  const close = () => { for (const a of chats.values()) { a.abort(); a.save(); } crewCtl?.abort(); killTree(term); server.close(); server.closeAllConnections(); };
+  follow();
+  const close = () => { unfollow?.(); fs.unwatchFile(watched, board); for (const j of jobs.values()) j.stop(); for (const a of chats.values()) { a.abort(); a.save(); } crewCtl?.abort(); killTree(term); server.close(); server.closeAllConnections(); };
   return { get url() { return link(); }, token, server, port: server.address().port, close };
 }
 

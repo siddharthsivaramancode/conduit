@@ -30,7 +30,7 @@ test('it introduces itself, lists its tools and survives bad messages', async ()
   assert.equal(hi.result.protocolVersion, '2025-06-18');
   assert.equal(hi.result.serverInfo.name, 'conduit');
   c.note('notifications/initialized');
-  assert.deepEqual((await c.call(2, 'tools/list')).result.tools.map((t) => t.name), ['ask', 'models']);
+  assert.deepEqual((await c.call(2, 'tools/list')).result.tools.map((t) => t.name), ['ask', 'models', 'team_read', 'team_post']);
   c.raw('not json\n'); c.raw('[]\n');
   assert.equal((await c.until((m) => m.error?.code === -32700)).id, null);
   assert.equal((await c.until((m) => m.error?.code === -32600)).id, null);

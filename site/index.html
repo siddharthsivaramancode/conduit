@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Conduit, one workspace for Claude and free coding agents</title>
+<meta name="description" content="Open-source workspace where Claude Code and free AI models work on the same project. See every chat, every file and every agent at once.">
+<meta name="theme-color" content="#0a0a0a">
+<meta property="og:title" content="Conduit, one workspace for Claude and free coding agents">
+<meta property="og:description" content="See every chat, every file and every agent on one board. Open source.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="https://siddharthsivaramancode.github.io/conduit/img/share.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="overpass.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="nav">
+  <a class="logo" href="#main"><img src="icon.svg" alt="" width="26" height="26">Conduit</a>
+  <nav aria-label="Main">
+    <a href="#board">Team</a><a href="#control">Control</a><a href="#app">Desktop app</a><a href="#models">Free models</a>
+    <a href="https://github.com/siddharthsivaramancode/conduit">GitHub</a>
+  </nav>
+  <a class="btn small" href="#start">Install</a>
+</header>
+
+<main id="main">
+  <svg id="pipes" aria-hidden="true"></svg>
+
+  <section class="hero wrap">
+    <h1>Put Claude and free models to work on one project</h1>
+    <div class="lead">
+      <p>Conduit wires every chat to the files it touched, shows each agent moving through your code, and gives them all one board to share what they find.</p>
+      <p class="acts"><a class="btn" href="#start">Install Conduit</a><a class="btn line" href="https://github.com/siddharthsivaramancode/conduit">View the source</a></p>
+    </div>
+
+    <div class="board" id="board">
+      <div class="b-map" id="b-map">
+        <svg id="b-wires" aria-hidden="true"></svg>
+        <ul class="b-chats" id="b-chats" aria-label="Earlier chats"></ul>
+        <div class="b-chips" id="b-chips"></div>
+        <div id="b-cursors" aria-hidden="true"></div>
+      </div>
+      <div class="b-team"><h2>Shared board</h2><div id="b-notes" aria-live="polite"></div></div>
+    </div>
+    <p class="fine">Click a file to send an agent there. This is a scripted demo of the Brain view in the app.</p>
+  </section>
+
+  <section class="wrap relay" id="relay">
+    <h2>When one runs out, the next carries on</h2>
+    <p>Free models have limits. Conduit keeps a list in your order and moves down it in the middle of a task, with everything done so far.</p>
+    <div class="stage" id="stage">
+      <div class="route">
+        <ol id="route"></ol>
+        <p class="hint">Cut a wire while it works.</p>
+      </div>
+      <div class="term">
+        <div class="term-top"><span id="who"></span><button type="button" id="again" hidden>Run it again</button></div>
+        <div class="log" id="log" aria-live="polite"></div>
+      </div>
+    </div>
+    <p class="fine">Also a scripted demo. Nothing is sent anywhere.</p>
+  </section>
+
+  <section class="wrap seg" id="control" data-wire="#FF8552" data-side="r">
+    <div class="split">
+      <div>
+        <h2>You decide how much it does alone</h2>
+        <p>Every edit shows up as a diff before it reaches your files. Change the mode whenever you like, even halfway through a task.</p>
+        <div class="modes" role="group" aria-label="Mode">
+          <button type="button" data-mode="ask" aria-pressed="true"><b>Ask</b><span>Waits for your yes before each edit and command</span></button>
+          <button type="button" data-mode="auto" aria-pressed="false"><b>Auto</b><span>Works by itself, and still stops for risky commands</span></button>
+          <button type="button" data-mode="plan" aria-pressed="false"><b>Plan</b><span>Reads your code and proposes a plan, changes nothing</span></button>
+        </div>
+      </div>
+      <div class="card" id="card" aria-live="polite"></div>
+    </div>
+  </section>
+
+  <section class="wrap seg" id="app" data-wire="#6AA5FF" data-side="l">
+    <h2>A whole workspace when you want one</h2>
+    <p>Run <code>conduit app</code> for the Brain, a file tree, editor tabs, search, git changes and a terminal. Give one job to several agents and compare what they say.</p>
+    <div class="shots">
+      <div class="shot-tabs" role="tablist" aria-label="Pictures of the desktop app">
+        <button type="button" role="tab" id="t0" aria-controls="shot" aria-selected="true" data-src="img/app-brain.webp" data-alt="The Brain: chats wired to files, two agent cursors, and the shared board on the right">Work as a team</button>
+        <button type="button" role="tab" id="t1" aria-controls="shot" aria-selected="false" tabindex="-1" data-src="img/app-edit.webp" data-alt="A file open in the editor, with the chat beside it asking to allow an edit">Review an edit</button>
+        <button type="button" role="tab" id="t2" aria-controls="shot" aria-selected="false" tabindex="-1" data-src="img/app-select.webp" data-alt="Five chats ticked in the side panel above a Delete 5 button">Clear out old chats</button>
+        <button type="button" role="tab" id="t3" aria-controls="shot" aria-selected="false" tabindex="-1" data-src="img/app-search.webp" data-alt="Search results on the left and a terminal along the bottom">Search and run</button>
+      </div>
+      <div class="shot" id="shot" role="tabpanel" aria-labelledby="t0"><img id="shot-img" src="img/app-brain.webp" width="2400" height="1520" loading="lazy" alt="The Brain: chats wired to files, two agent cursors, and the shared board on the right"></div>
+    </div>
+  </section>
+
+  <section class="wrap seg" id="models" data-wire="#8CC63F" data-side="r">
+    <h2>Free models, in the order you choose</h2>
+    <p>Paste a free key for any of these. If you already have OpenCode, its free models work with no key at all.</p>
+    <table class="models">
+      <thead><tr><th scope="col">Provider</th><th scope="col">What is free</th></tr></thead>
+      <tbody>
+        <tr style="--w:#8CC63F"><th scope="row"><a href="https://build.nvidia.com">NVIDIA NIM</a></th><td>About 40 requests a minute</td></tr>
+        <tr style="--w:#FF8552"><th scope="row"><a href="https://console.groq.com/keys">Groq</a></th><td>Small daily limits, very fast</td></tr>
+        <tr style="--w:#6AA5FF"><th scope="row"><a href="https://aistudio.google.com/apikey">Google Gemini</a></th><td>A free tier with a Google account</td></tr>
+        <tr style="--w:#A493FF"><th scope="row"><a href="https://openrouter.ai/keys">OpenRouter</a></th><td>Models marked free, 50 requests a day</td></tr>
+        <tr style="--w:#F2D44E"><th scope="row"><a href="https://app.kilo.ai">Kilo Code</a></th><td>Its free models</td></tr>
+        <tr style="--w:#4FD1C5"><th scope="row"><a href="https://z.ai/manage-apikey/apikey-list">Z.ai</a></th><td>GLM Flash models</td></tr>
+        <tr style="--w:#FF94C2"><th scope="row"><a href="https://enter.pollinations.ai">Pollinations</a></th><td>A daily allowance</td></tr>
+        <tr style="--w:#F5A742"><th scope="row"><a href="https://dash.cloudflare.com/profile/api-tokens">Cloudflare Workers AI</a></th><td>A small daily allowance</td></tr>
+        <tr style="--w:#D0D0D0"><th scope="row"><a href="https://ollama.com">Ollama</a> and <a href="https://lmstudio.ai">LM Studio</a></th><td>Models on your own computer</td></tr>
+      </tbody>
+    </table>
+    <p class="fine">Checked in December 2026. Free tiers change often.</p>
+  </section>
+
+  <section class="wrap seg" id="claude" data-wire="#A493FF" data-side="l">
+    <div class="split">
+      <div>
+        <h2>Bring the Claude Code you already use</h2>
+        <ul class="facts"><li><b>From the app</b> Give Claude a job beside the free models. It runs on your own Claude plan.</li><li><b>From your terminal</b> Keep using Claude as you do now. Its chats and steps show up in the Brain once you connect it.</li><li><b>From Claude itself</b> Add this link and Claude can read the board, post on it, and hand bulk reading to a free model.</li></ul>
+      </div>
+      <div class="cmd"><pre><code>claude mcp add --scope user conduit -- conduit mcp</code></pre><button type="button" data-copy>Copy</button></div>
+    </div>
+  </section>
+
+  <section class="wrap seg" id="trust" data-wire="#F2D44E" data-side="r">
+    <h2>Know this before you trust it</h2>
+    <dl>
+      <div><dt>Free providers can see your code</dt><dd>What a model reads goes to the company running it, and a free service may keep it. For private code, use Ollama or LM Studio on your own computer.</dd></div>
+      <div><dt>Auto mode isn't a sandbox</dt><dd>Conduit stops for risky commands and files outside your project, but a command still runs with your own rights.</dd></div>
+      <div><dt>You can read all of it</dt><dd>The code is MIT licensed and has no runtime dependencies. The <a href="https://github.com/siddharthsivaramancode/conduit/blob/main/SECURITY.md">security notes</a> say what is protected and what isn't.</dd></div>
+    </dl>
+  </section>
+
+  <section class="start" id="start">
+    <div class="wrap">
+      <h2>Three commands to start</h2>
+      <p>You need Node.js 20 or newer. Then type <code>conduit</code> in any project.</p>
+      <div class="cmd"><pre><code>git clone https://github.com/siddharthsivaramancode/conduit
+cd conduit
+npm link</code></pre><button type="button" data-copy>Copy</button></div>
+      <p>On Windows you can also <a href="https://github.com/siddharthsivaramancode/conduit/releases/latest">download the app</a>. It isn't signed yet, so Windows may warn you or refuse to open it. If it does, use the steps above.</p>
+      <svg class="wordmark" viewBox="0 0 206 42" role="img" aria-label="conduit"><g class="pipe"><path transform="translate(4 8)" d="M22 8H8q-6 0-6 6v8q0 6 6 6h14"/><path transform="translate(34 8)" d="M8 8h8q6 0 6 6v8q0 6-6 6H8q-6 0-6-6v-8q0-6 6-6z"/><path transform="translate(68 8)" d="M2 30V8h14q6 0 6 6v16"/><path transform="translate(102 8)" d="M22 0v28H8q-6 0-6-6v-8q0-6 6-6h14"/><path transform="translate(136 8)" d="M2 6v16q0 6 6 6h14V6"/><path transform="translate(170 8)" d="M2 6v24M2-4v2"/><path transform="translate(184 8)" d="M2-2v24q0 6 6 6h6M2 8h12"/></g><g class="bore"><path transform="translate(4 8)" d="M22 8H8q-6 0-6 6v8q0 6 6 6h14"/><path transform="translate(34 8)" d="M8 8h8q6 0 6 6v8q0 6-6 6H8q-6 0-6-6v-8q0-6 6-6z"/><path transform="translate(68 8)" d="M2 30V8h14q6 0 6 6v16"/><path transform="translate(102 8)" d="M22 0v28H8q-6 0-6-6v-8q0-6 6-6h14"/><path transform="translate(136 8)" d="M2 6v16q0 6 6 6h14V6"/><path transform="translate(170 8)" d="M2 6v24"/><path transform="translate(184 8)" d="M2-2v24q0 6 6 6h6M2 8h12"/></g></svg>
+    </div>
+  </section>
+</main>
+
+<footer class="wrap">
+  <p>Conduit is an independent open-source project. It is not connected to Anthropic, OpenCode or any provider named here.</p>
+  <p><a href="https://github.com/siddharthsivaramancode/conduit">GitHub</a> <a href="https://github.com/siddharthsivaramancode/conduit/issues">Report a problem</a> <a href="https://github.com/siddharthsivaramancode/conduit/blob/main/LICENSE">MIT license</a></p>
+</footer>
+<script src="site.js"></script>
+</body>
+</html>

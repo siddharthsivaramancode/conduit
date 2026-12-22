@@ -363,6 +363,6 @@ export class Agent extends EventEmitter {
 
   save() {
     if (!this.messages.length) return;
-    try { saveSession({ id: this.id, cwd: this.cwd, title: this.title, updated: Date.now(), messages: this.messages, usage: this.usage }); } catch {}
+    try { saveSession({ id: this.id, cwd: this.cwd, title: this.title, updated: Date.now(), messages: this.messages, usage: this.usage, via: this.via }); } catch {}
   }
 }

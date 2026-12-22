@@ -79,11 +79,13 @@
   const fmtTokens = (n) => (n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1) + 'k' : String(n));
 
   // ---------- the workspace around the chat ----------
+  let brain = null;
   const ide = window.createIde({
     $, h, esc, api, toast, ICON, state: () => S.st,
     addToPrompt(text) { const i = $('#input'); i.value += (i.value && !/\s$/.test(i.value) ? ' ' : '') + text; autosize(); if (ide.view === 'code') ide.setView('split'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); },
-    onLayout() { closePops(); },
+    onLayout(v) { closePops(); brain?.layout(v); },
   });
+  brain = window.createBrain({ $, h, esc, api, toast, ide, state: () => S.st, wireOf, openChat: (id) => selectChat(id), addToPrompt: (t) => { const i = $('#input'); i.value = t + i.value; autosize(); i.focus(); } });
 
   // ---------- chat views ----------
   function view(id) {
@@ -661,6 +663,7 @@
   function onEvent({ type, chat, data }) {
     if (type === 'chats') { S.chats = data; for (const c of data) { const v = S.views.get(c.id); if (v && c.title) v.title = c.title; } renderChats(); if (S.current) refreshChrome(); return; }
     if (type.startsWith('crew_')) { if (type === 'crew_done') ide.refresh(); return crewEvent(type, data); }
+    if (type.startsWith('team_')) return brain.onEvent(type, data);
     if (type.startsWith('term_')) return ide.onEvent(type, data);
     if (!chat) return;
     const v = S.views.get(chat);
@@ -1016,7 +1019,7 @@
           for (const v of S.views.values()) v.el.remove();
           S.views.clear(); S.chats = S.st.chats; S.catalog = null;
           $('#settings').close(); newChat(); renderChats(); toast('Project folder changed');
-          ide.reset();
+          ide.reset(); brain.reset();
         } catch (e) { toast(e.message); }
       };
     }
@@ -1110,6 +1113,7 @@
       { label: 'Change mode', hint: 'Shift Tab', run: () => { const k = Object.keys(MODES); setMode(k[(k.indexOf(modeOf()) + 1) % k.length]); } },
       { label: 'Open a file', hint: 'Ctrl P', run: () => openPalette('files') },
       { label: 'New file', hint: '', run: () => ide.newFile() },
+      { label: 'Brain: every chat, file and agent', hint: 'Ctrl Shift B', run: () => ide.side('brain') },
       { label: 'Files', hint: 'Ctrl Shift E', run: () => ide.side('files') },
       { label: 'Search in all files', hint: 'Ctrl Shift F', run: () => ide.side('search') },
       { label: 'Changes since the last commit', hint: 'Ctrl Shift G', run: () => ide.side('changes') },

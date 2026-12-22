@@ -107,7 +107,7 @@
 
     // ---------- layout ----------
     function applyLayout() {
-      let view = tabs.length || lay.view === 'code' ? lay.view : 'chat';
+      let view = tabs.length || lay.view === 'code' || lay.view === 'brain' ? lay.view : 'chat';
       if (view === 'split' && innerWidth <= 760) view = 'chat'; // no room for both
       app.dataset.view = view;
       app.classList.toggle('no-side', !lay.sideOpen);
@@ -121,12 +121,13 @@
       $('#rail-term').classList.toggle('on', lay.term); $('#rail-term').setAttribute('aria-pressed', lay.term);
       document.querySelectorAll('#views [data-view]').forEach((b) => { b.classList.toggle('on', b.dataset.view === view); b.setAttribute('aria-pressed', b.dataset.view === view); });
       $('#ed-empty').hidden = tabs.length > 0;
-      store(); onLayout?.();
+      store(); onLayout?.(view);
     }
-    function setView(v) { lay.view = v; applyLayout(); if (v === 'chat') $('#input').focus(); else active?.focus?.(); }
+    function setView(v) { if (lay.side === 'brain' && v !== 'brain') lay.side = 'chats'; lay.view = v; applyLayout(); if (v === 'chat') $('#input').focus(); else active?.focus?.(); }
     /** Open a side panel. The button of the open panel closes it. */
     function side(name, toggle) {
       const shown = narrow() ? app.classList.contains('side-open') : lay.sideOpen;
+      if (name === 'brain') { if (lay.view !== 'brain') { lay.before = lay.view; lay.view = 'brain'; toggle = false; } } else if (lay.view === 'brain') lay.view = lay.before || 'chat';
       if (toggle && shown && lay.side === name) { lay.sideOpen = false; app.classList.remove('side-open'); return applyLayout(); }
       lay.side = name; lay.sideOpen = true; if (narrow()) app.classList.add('side-open');
       applyLayout();
@@ -181,7 +182,7 @@
       if (active && active !== t) active.top = active.el.querySelector('.ed-scroll, .difftext')?.scrollTop || 0;
       const changed = active !== t; active = t;
       for (const k of tabs) k.el.hidden = k !== t;
-      if (lay.view === 'chat') lay.view = narrow() ? 'code' : 'split';
+      if (lay.view === 'chat' || lay.view === 'brain') lay.view = narrow() ? 'code' : 'split';
       if (narrow()) app.classList.remove('side-open');
       renderTabs(); applyLayout();
       for (const r of $('#tree').children) r.classList.toggle('on', r.dataset.path === t.path);
@@ -563,6 +564,7 @@
       const hit = (fn) => { e.preventDefault(); fn(); return true; };
       if (e.shiftKey && k === 'f') return hit(() => side('search'));
       if (e.shiftKey && k === 'e') return hit(() => side('files'));
+      if (e.shiftKey && k === 'b') return hit(() => side('brain'));
       if (e.shiftKey && k === 'g') return hit(() => side('changes'));
       if (e.key === '`' || e.code === 'Backquote') return hit(() => terminal());
       if (e.shiftKey) return false;

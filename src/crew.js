@@ -15,7 +15,13 @@ export const CREW = [
   { id: 'goose', name: 'Goose', bin: 'goose', site: 'https://block.github.io/goose', headless: (task) => ['run', '-t', task] },
 ];
 
+let found = null, foundAt = 0;
+/** Which agents are installed. Looking through every folder in PATH is slow, so the answer is kept for a minute. */
 export function detect() {
+  if (found && Date.now() - foundAt < 60_000) return found;
+  foundAt = Date.now(); return (found = look());
+}
+function look() {
   return CREW.map((a) => ({ ...a, path: which(a.bin), headless: a.headless || null })).map((a) => ({ ...a, installed: !!a.path }));
 }
 

@@ -47,6 +47,8 @@ Free tiers change often; these were checked in December 2026. Conduit reads each
 - **Works like the agents you know.** It reads and searches your code, edits files, runs commands, checks its work, and shows every change as a diff. It follows `AGENTS.md` and `CLAUDE.md`.
 - **Keeps going.** Rate limits, used-up credit, outages and models that hang all move the work to the next wire.
 - **Asks first.** You approve each edit and command, or allow a kind of step for the rest of the chat.
+- **Works as a team.** Give one job to Claude Code and several free models, watch their cursors move over your files, and read what they found on one shared board. [More about it](docs/team.md).
+- **Remembers.** The Brain wires every Conduit chat, and your Claude Code chats if you connect them, to the files they touched.
 - **Runs helpers.** For a big job, helper agents read different parts of the code at the same time.
 - **Drives OpenCode.** Pick an `opencode/…` model and its agent runs inside Conduit, with Conduit's permission prompts.
 - **Has no runtime dependencies.** The terminal app is plain Node.js. Electron is only needed for the desktop window.
@@ -59,7 +61,7 @@ Conduit can take small reading jobs off Claude's hands. A free model reads the f
 claude mcp add --scope user conduit -- conduit mcp
 ```
 
-Claude then has an `ask` tool for things like "summarise this log" or "find every place that writes to the database". The link is read-only: it can't edit files, run commands or open web pages. [More about it](docs/claude-code.md).
+Claude then has an `ask` tool for things like "summarise this log" or "find every place that writes to the database". It can also read and add notes on the project's shared board. It can't edit your files, run commands or open web pages. [More about it](docs/claude-code.md).
 
 ## Desktop app
 
