@@ -103,6 +103,7 @@ export async function complete({ provider, model, messages, tools, cfg, signal, 
       headers: { 'content-type': 'application/json', ...(key ? { authorization: `Bearer ${key}` } : {}), ...(p.headers || {}) },
       body: JSON.stringify(body),
       signal: ctl.signal,
+      redirect: 'error', // your code and key go to the address you chose and nowhere else
     });
   } catch (e) {
     stop();
@@ -112,7 +113,7 @@ export async function complete({ provider, model, messages, tools, cfg, signal, 
   }
   if (!res.ok) {
     let errBody = '';
-    try { errBody = (await res.text()).slice(0, 4000); if (key) errBody = errBody.split(key).join('[key hidden]'); } catch {}
+    try { for await (const d of res.body) { errBody += Buffer.from(d).toString('utf8'); if (errBody.length > 4000) break; } errBody = errBody.slice(0, 4000); if (key) errBody = errBody.split(key).join('[key hidden]'); } catch {}
     stop();
     if (timedOut) throw new ProviderError(provider, 408, timedOut);
     throw new ProviderError(provider, res.status, errBody);
@@ -120,6 +121,7 @@ export async function complete({ provider, model, messages, tools, cfg, signal, 
 
   let text = '';
   let usage = null;
+  let size = 0;
   const calls = [];
   // Some providers (Pollinations) send a low-balance notice as normal HTTP 200 text. Treat it as a 402 error so the route falls through.
   let billing = false;
@@ -127,7 +129,7 @@ export async function complete({ provider, model, messages, tools, cfg, signal, 
   let shown = 0;
   let holdFrom = -1;
   const gate = () => {
-    if (isBillingNotice(text)) { billing = true; return; }
+    if (text.length < 2000 && isBillingNotice(text)) { billing = true; return; }
     if (mightBeBillingNotice(text)) return;
     if (!tools?.length) { on.text?.(text.slice(shown)); shown = text.length; return; }
     if (holdFrom < 0) {
@@ -151,6 +153,7 @@ export async function complete({ provider, model, messages, tools, cfg, signal, 
       arm(ms.idle, `timed out after ${secs(ms.idle)} with no new output`);
       if (chunk.error) throw new ProviderError(provider, chunk.error.code || 500, chunk.error.message || JSON.stringify(chunk.error));
       if (chunk.usage) usage = chunk.usage;
+      if ((size += JSON.stringify(chunk).length) > 40_000_000) throw new ProviderError(provider, 0, 'the reply never ended');
       const d = chunk.choices?.[0]?.delta;
       if (!d) continue;
       const think = d.reasoning_content ?? d.reasoning;
@@ -193,7 +196,7 @@ const NOTICE_STARTS = ['This request needs about $', "If this isn't your Pollina
 
 /** True while the reply could still turn out to be a billing notice, so nothing is shown yet. */
 function mightBeBillingNotice(text) {
-  const s = text.trimStart().replace(/\s+/g, ' ');
+  const s = text.slice(0, 300).trimStart().replace(/\s+/g, ' ');
   if (!s) return true;
   const first = s.split('\n')[0];
   return NOTICE_STARTS.some((p) => p.startsWith(first) || first.startsWith(p));

@@ -62,6 +62,9 @@ const VERBS = ['Pondering', 'Conjuring', 'Routing', 'Weaving', 'Noodling', 'Perc
 const DONE_VERBS = ['Pondered', 'Conjured', 'Routed', 'Wove', 'Noodled', 'Percolated', 'Brewed', 'Mused', 'Tinkered', 'Channeled'];
 const verbIndex = (t0) => Math.floor(Math.max(0, Date.now() - t0) / 3800) % VERBS.length;
 
+/** How long the keyboard must rest before a key can answer a permission request. */
+const PERM_PAUSE = 600;
+
 export async function tui({ cwd = process.cwd(), mode, model, initial, resume, stdin = process.stdin, stdout = process.stdout } = {}) {
   let cfg = loadConfig();
   useCustom(cfg);
@@ -271,7 +274,7 @@ export async function tui({ cwd = process.cwd(), mode, model, initial, resume, s
   function onPermission(p) {
     S.cur_md = null;
     const title = p.kind === 'run' ? 'Run command' : p.kind === 'net' ? 'Fetch web page' : p.tool === 'write_file' ? 'Create file' : p.tool === 'read_file' || p.kind === 'read' ? 'Read file outside the project' : 'Edit file';
-    S.perm = { p, title, sel: 0 };
+    S.perm = { p, title, sel: 0, at: Date.now() };
     draw();
   }
 
@@ -392,8 +395,13 @@ export async function tui({ cwd = process.cwd(), mode, model, initial, resume, s
       const pl = (s = '') => wbar + b.element(pad('  ' + s, w - 1));
       L.push(pl(), pl(`${c.warn('△')} ${c.bold(c.text('Permission required'))}  ${c.dim(title)}`), pl());
       if (p.tool === 'edit_file' && p.args) diffRows({ path: p.args.path, old: p.args.old_string, new: p.args.new_string }, w - 3, 12).forEach((l) => L.push(wbar + '  ' + l));
-      else if (p.tool === 'write_file' && p.args) String(p.args.content).split('\n').slice(0, 8).forEach((l) => L.push(pl(c.soft(cut(l, w - 6)))));
-      else wrap(String(p.target || '').replace(/\n/g, ' ⏎ '), Math.max(8, w - 8)).slice(0, 16).forEach((l, i) => L.push(pl(`${p.kind === 'run' && !i ? c.dim('$ ') : ''}${c.text(l)}`)));
+      else {
+        const write = p.tool === 'write_file' && p.args;
+        const all = write ? String(p.args.content).split('\n') : wrap(String(p.target || '').replace(/\n/g, ' ⏎ '), Math.max(8, w - 8));
+        const max = write ? 8 : 16;
+        all.slice(0, max).forEach((l, i) => L.push(pl(write ? c.soft(cut(l, w - 6)) : `${p.kind === 'run' && !i ? c.dim('$ ') : ''}${c.text(l)}`)));
+        if (all.length > max) L.push(pl(c.warn(`${all.length - max} more lines not shown here`)));
+      }
       if (p.note) L.push(pl(), pl(c.warn(p.note)));
       L.push(pl());
       const opts = permChoices(p).map((x) => x.label);
@@ -934,6 +942,11 @@ export async function tui({ cwd = process.cwd(), mode, model, initial, resume, s
       return;
     }
     if (S.perm) {
+      // Keys from a sentence you were still typing must not answer: wait for a short pause first.
+      const now = Date.now(), early = !S.perm.ready && now - S.perm.at < PERM_PAUSE;
+      S.perm.at = now;
+      if (early && name !== 'escape') return;
+      S.perm.ready = true;
       if (name === 'left' || name === 'up') { S.perm.sel = (S.perm.sel + permChoices(S.perm.p).length - 1) % permChoices(S.perm.p).length; return draw(); }
       if (name === 'right' || name === 'down' || name === 'tab') { S.perm.sel = (S.perm.sel + 1) % permChoices(S.perm.p).length; return draw(); }
       if (name === 'return') return answerPerm(S.perm.sel);

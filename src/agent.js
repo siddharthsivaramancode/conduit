@@ -122,7 +122,7 @@ export class Agent extends EventEmitter {
     let note = outside ? 'Outside this project' : '';
     if (!note && paths.some((p) => isSecret(p))) note = 'May hold passwords or keys';
     if (!note && kind === 'write' && paths.some((p) => isGuarded(this.cwd, p))) note = 'Can change how other programs behave';
-    if (!note && kind === 'run' && isRisky(target)) note = 'Hard to undo, or reaches outside the project';
+    if (!note && kind === 'run' && isRisky(target, this.cwd)) note = 'Hard to undo, or reaches outside the project';
     let key = '', always = '';
     if (!note) {
       if (kind === 'read') return true;

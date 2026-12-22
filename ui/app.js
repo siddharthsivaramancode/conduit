@@ -227,10 +227,12 @@
       <div class="opts"><button class="btn primary" data-a="yes">Allow <kbd>Enter</kbd></button>${p.always ? `<button class="btn" data-a="always">Always allow ${esc(p.always)}</button>` : ''}<button class="btn" data-a="no">Don't allow <kbd>Esc</kbd></button></div>`;
     card.querySelectorAll('[data-a]').forEach((b) => { b.onclick = () => answer(v, p.id, b.dataset.a, card); });
     card.dataset.pid = p.id;
+    card.dataset.at = Date.now();
     t.root.append(card);
     keepWorkingLast(v);
     stick(true);
-    if (v.id === S.current) card.querySelector('.btn.primary').focus();
+    // Never take the keyboard from someone who is typing: their next Enter or space would press Allow.
+    if (v.id === S.current && !$('#input').value && Date.now() - S.typedAt > 1000) card.querySelector('.btn.primary').focus();
   }
   async function answer(v, pid, a, card) {
     const what = card.querySelector('.ph span').innerHTML.replace(/\?$/, '');
@@ -1356,6 +1358,8 @@
       if (!e.target.closest('.pop, #model-btn, #mode-btn')) { $('#model-pop').hidden = true; $('#mode-pop').hidden = true; $('#model-btn').classList.remove('on'); $('#mode-btn').classList.remove('on'); }
       if (innerWidth <= 980 && !e.target.closest('.side, #expand')) $('#app').classList.remove('side-open');
     });
+    S.typedAt = 0;
+    document.addEventListener('keydown', () => { S.typedAt = Date.now(); }, true);
     document.addEventListener('keydown', (e) => {
       if ($('#settings').open || $('#handoff').open || $('#palette').open) return;
       const mod = e.ctrlKey || e.metaKey;
@@ -1367,6 +1371,7 @@
       const v = S.current && S.views.get(S.current);
       const perm = v && [...v.el.querySelectorAll('.perm')].pop();
       if (perm && !e.target.closest('.pop') && (e.target === document.body || e.target.closest('.perm') || (e.target === $('#input') && !$('#input').value))) {
+        if (e.key === 'Enter' && Date.now() - perm.dataset.at < 700) { e.preventDefault(); return; }
         if (e.key === 'Enter') { e.preventDefault(); perm.querySelector('[data-a="yes"]').click(); return; }
         if (e.key === 'Escape') { e.preventDefault(); perm.querySelector('[data-a="no"]').click(); return; }
       }

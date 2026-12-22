@@ -205,7 +205,7 @@ export async function listModels(p, cfg = {}, { timeout = 6000 } = {}) {
   if (p.listPath === null || (!ready(p, cfg) && !p.publicList)) return p.models.slice();
   try {
     const key = keyFor(p, cfg);
-    const res = await fetch(baseURL(p, cfg) + '/models', {
+    const res = await fetch(baseURL(p, cfg) + '/models', { redirect: 'error',
       headers: { ...(key ? { authorization: `Bearer ${key}` } : {}), ...(p.headers || {}) },
       signal: AbortSignal.timeout(timeout),
     });
@@ -227,7 +227,7 @@ export async function listModels(p, cfg = {}, { timeout = 6000 } = {}) {
 export async function localUp(p) {
   if (p.engine === 'opencode') return !!opencodeBin();
   try {
-    const res = await fetch(p.baseURL + '/models', { signal: AbortSignal.timeout(1200) });
+    const res = await fetch(p.baseURL + '/models', { redirect: 'error', signal: AbortSignal.timeout(1200) });
     return res.ok;
   } catch { return false; }
 }
@@ -246,7 +246,7 @@ export async function verifyProvider(p, cfg = {}, { timeout = 20_000 } = {}) {
   const from = source ? ` (from ${source === 'env' ? 'environment' : 'config'})` : '';
   if (p.listPath !== null) {
     try {
-      const res = await fetch(baseURL(p, cfg) + '/models', { headers, signal: AbortSignal.timeout(timeout) });
+      const res = await fetch(baseURL(p, cfg) + '/models', { redirect: 'error', headers, signal: AbortSignal.timeout(timeout) });
       if (res.status === 401 || res.status === 403) return { ok: false, note: 'that key was refused, check it and try again' };
       if (!res.ok) return { ok: true, note: `key saved (provider answered ${res.status})${from}` };
       const j = await res.json().catch(() => ({}));
@@ -263,7 +263,7 @@ export async function verifyProvider(p, cfg = {}, { timeout = 20_000 } = {}) {
   const model = p.models[0];
   if (!model) return { ok: true, note: `key saved${from}` };
   try {
-    const res = await fetch(baseURL(p, cfg) + '/chat/completions', {
+    const res = await fetch(baseURL(p, cfg) + '/chat/completions', { redirect: 'error',
       method: 'POST', headers, signal: AbortSignal.timeout(timeout),
       body: JSON.stringify({ model, messages: [{ role: 'user', content: 'hi' }], max_tokens: 1, stream: false }),
     });

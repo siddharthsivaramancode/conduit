@@ -259,13 +259,17 @@ export async function inline({ cwd = process.cwd(), mode, model, initial, resume
     if (p.note) out(`    ${c.warn(p.note)}`);
     const pre = '    ';
     if (p.tool === 'edit_file' && p.args) {
-      for (const x of hunks(diffLines(p.args.old_string, p.args.new_string), 2).slice(0, 18)) {
+      const rows = hunks(diffLines(p.args.old_string, p.args.new_string), 2);
+      for (const x of rows.slice(0, 18)) {
         if (x === null) { out(`${pre}${c.faint('⋯')}`); continue; }
         const colorFn = x.t === '+' ? c.addFg : x.t === '-' ? c.delFg : c.dim;
         out(colorFn(`${pre}${x.t} ${cut(x.s, cols() - 10)}`));
       }
+      if (rows.length > 18) out(`${pre}${c.warn(`${rows.length - 18} more lines not shown here`)}`);
     } else if (p.tool === 'write_file' && p.args) {
       String(p.args.content).split('\n').slice(0, 10).forEach((l) => out(`${pre}${c.soft(cut(l, cols() - 10))}`));
+      const all = String(p.args.content).split('\n').length;
+      if (all > 10) out(`${pre}${c.warn(`${all - 10} more lines not shown here`)}`);
     } else wrap(String(p.target || '').replace(/\n/g, ' ⏎ '), Math.max(8, cols() - 10)).forEach((l, i) => out(`${pre}${p.kind === 'run' && !i ? c.dim('$ ') : ''}${c.text(l)}`));
     return ask(`  ${c.warn('?')} Allow? ${c.dim('[y]es / [n]o' + (p.always ? ` / [a]lways for ${p.always}` : ''))}: `).then((raw) => {
       const a = raw === null ? 'n' : raw.trim().toLowerCase();

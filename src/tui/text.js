@@ -104,7 +104,7 @@ export function inline(s) {
   const codes = [];
   s = s.replace(/`([^`]+)`/g, (_, x) => `\u0000${codes.push(x) - 1}\u0000`);
   s = s.replace(/\*\*([^*]+)\*\*/g, (_, x) => c.bold(c.strong(x))).replace(/(^|[^*\w])\*([^*\s][^*]*?)\*(?!\w)/g, (_, a, x) => a + c.italic(x));
-  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, t, u) => `${c.primary(t)} ${c.faint(u)}`);
+  s = s.replace(/\[([^\][]{1,500})\]\((https?:\/\/[^)\s]{1,2000})\)/g, (_, t, u) => `${c.primary(t)} ${c.faint(u)}`);
   return s.replace(/\u0000(\d+)\u0000/g, (_, i) => c.code(codes[i]));
 }
 

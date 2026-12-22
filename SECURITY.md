@@ -12,7 +12,10 @@ Your messages, and any file, search result or command output the model looks at,
 
 ## What protects you
 
-- **Permissions.** *Ask* mode asks before every edit, command and web page. *Plan* mode can only read. *Auto* mode edits and runs commands without asking, but still asks for files outside the project, files that usually hold passwords, files other programs obey (such as `.git/hooks` and CI files), web pages, and commands that are hard to undo.
+- **Permissions.** *Ask* mode asks before every edit, command and web page. *Plan* mode can only read. *Auto* mode edits and runs commands without asking, but still asks for files outside the project, files that usually hold passwords, files other programs obey (such as `.git/hooks` and CI files), web pages, and commands that delete, reach outside the project, download code or hide what they do.
+- **Typing can't approve by accident.** A request that appears while you type doesn't take the keyboard, and the terminal app waits for a short pause before a key counts.
+- **Opening a project doesn't run it.** Git hooks and filters set by a downloaded folder are switched off, or git is not run there.
+- **Your code goes where you chose.** A provider can't redirect a request to another address.
 - **"Always allow" is narrow.** It covers that exact command, that one web host, or edits in this project, and it ends with the chat.
 - **Paths.** Links, junctions, network paths and Windows device names are resolved before the check, so a link can't lead out of the project unnoticed.
 - **Keys.** They are kept in `~/.conduit/config.json`, readable only by your user where the system supports it. Commands the model runs don't get your provider keys in their environment, and known key values are removed from tool results.

@@ -159,21 +159,66 @@ export function redact(text, secrets) {
   return s;
 }
 
-/** Commands that are hard to take back. Auto mode still asks for these. A safety net, not a sandbox. */
+/** Commands that are hard to take back, reach outside the project, or bring in code. Auto mode still asks for these. A safety net, not a sandbox. */
 const RISKY = [
-  /\brm\b[^\n;&|]*\s--?\w*[rf]/i, /\bfind\b.*\s-(delete|exec)/i, /\b(rmdir|rd|del)\b.*\s\/s\b/i, /remove-item\b.*-r/i, /\b(mkfs|diskpart|fdisk|format\s+[a-z]:)/i, /\bdd\s+.*\bof=/i,
-  /\b(sudo|doas|runas)\b/i, /\bgit\s+(\S+\s+)*(push|clean|filter-branch)\b/i, /\bgit\s+(\S+\s+)*reset\s+.*--hard/i,
-  /\b(npm|pnpm|yarn|bun)\s+(\S+\s+)*publish\b/i, /\b(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b/i, /\b(ssh|scp|sftp|nc|ncat|telnet|ftp)\s/i,
-  /\b(shutdown|reboot|reg\s+(add|delete)|schtasks|crontab|setx|icacls|takeown)\b/i, /set-executionpolicy|-enc(odedcommand)?\s/i, /\b(eval|iex|invoke-expression)\b/i,
-  /\.conduit\b|\.ssh\b|\.aws\b|\.git-credentials|\.env\b/i,
+  // Deleting and overwriting.
+  /\brm\b[^\n;&|]*\s--?\w*[rf]/i, /(^|[;&|(\n`{]|\b(xargs|command|exec|time|then|do)\b)[^\S\n]*(rm|unlink|shred|truncate|del|erase)\b/i, /\bfind\b.*\s-(delete|exec)/i, /\b(rmdir|rd|del)\b.*\s\/s\b/i,
+  /remove-item\b/i, /\b(mkfs|diskpart|fdisk|format\s+[a-z]:)/i, /\bdd\s+.*\bof=/i,
+  // The system and other programs.
+  /\b(sudo|doas|runas)\b/i, /\b(shutdown|reboot|reg(\.exe)?\s+(add|delete|import)|schtasks|crontab|setx|icacls|takeown|taskkill|pkill|killall|kill)\b/i, /set-executionpolicy|-enc(odedcommand)?\s/i,
+  // Commands that hide other commands.
+  /\b(eval|iex|invoke-expression)\b/i, /\|\s*(\S*\/)?(ba|z|da|k)?sh\b/i, /\|\s*(python\d?|node|perl|ruby|php)\s*(-\s*)?($|[;&|])/i, /\bbase64\b.*\s(-d|-D|--decode)\b/, /\b(ba|z|da)?sh\s+-\w*c\b/i, /\b(powershell|pwsh|cmd|wsl|docker|podman|mshta|rundll32|regsvr32|wscript|cscript)(\.exe)?\s/i,
+  // Git commands that publish, throw work away or change what git runs.
+  /\bgit\s+([^\s;&|]+\s+)*(push|clean|filter-branch|config|remote|restore|submodule)\b/i, /\bgit\s+([^\s;&|]+\s+)*reset\s+.*--hard/i, /\bgit\s+([^\s;&|]+\s+)*checkout\s+([^\s;&|]+\s+)*(--|\.)(\s|$)/i, /\bgit\s+stash\s+(drop|clear)/i, /\bgit\s+branch\s+.*-D\b/,
+  // The network, and code from it.
+  /\b(npm|pnpm|yarn|bun)\s+(\S+\s+)*publish\b/i, /\b(npm|pnpm|yarn|bun)\s+(install|i|add)\s+(-\S+\s+)*[^\s;&|<>-]/i, /\b(pip3?|uv|pipx|gem|cargo|go|brew|apt|apt-get|winget|choco|scoop)\s+(pip\s+)?(install|add|get)\s+(?!-r\b)\S/i,
+  /\b(npx|bunx|uvx)\s+(?!(tsc|eslint|prettier|vitest|jest|vite|next|tsx)\b(?!@))/i, /\b(pnpm|yarn)\s+dlx\b/i,
+  /\b(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|nslookup|certutil|bitsadmin|explorer)\b/i, /\b(ssh|scp|sftp|rsync|nc|ncat|telnet|ftp|ping|dig)\s/i, /\/dev\/(tcp|udp)\b/i, /\b(https?|ftp|file):\/\/(?!(localhost|127\.0\.0\.1)[:/\s"']|(localhost|127\.0\.0\.1)$)/i,
+  // Secrets, and files that other programs obey.
+  /\.conduit\b|\.ssh\b|\.aws\b|\.git-credentials|\.env\b|\.npmrc|\.pypirc|\.netrc|\bid_(rsa|dsa|ecdsa|ed25519)\b|\.(pem|pfx|p12|kdbx)\b/i, /\.(git|husky|vscode|claude|cursor|opencode|github|devcontainer)[\\/]/i, /\bprintenv\b|(^|[;&|]\s*)(env|export|set)\s*($|[;&|>])|get-childitem\s+env:/i,
+  // Places outside the project.
+  /(^|[\s"'=(<>:])~|\$\{?(HOME|USERPROFILE|APPDATA|LOCALAPPDATA|OLDPWD)\b|%\w+%|\$env:/i, /(^|[\s"'=(<>])\.\.(?=[\\/\s"';&|)]|$)|\.\.[\\/]\.\./, /\b[a-z]:[\\/]/i, /(^|[\s"'=(<>])[\\/](?!dev\/null\b)[\w.*?\\/]/,
 ];
-export const isRisky = (command) => String(command).length > 8000 || RISKY.some((re) => re.test(command));
+/** Does Auto mode need to ask first? The project's own full path is fine to name; anything else outside it is not. */
+export function isRisky(command, root = '') {
+  let s = String(command);
+  if (s.length > 8000) return true;
+  if (root) {
+    const fwd = path.resolve(root).replace(/\\/g, '/');
+    for (const r of new Set([path.resolve(root), fwd, fwd.replace(/^([a-z]):/i, (_, d) => '/' + d.toLowerCase())])) if (r.length > 3) s = s.replaceAll(r + '/', './').replaceAll(r + '\\', '.\\');
+  }
+  // Look again without quotes and backslashes, because c""url and c\url both start curl.
+  return [s, s.replace(/["'\\]/g, '')].some((x) => RISKY.some((re) => re.test(x)));
+}
+
+/**
+ * Text of a web page. Reads the page once from start to end, so a hostile page cannot make it slow the way a
+ * search pattern can.
+ */
+export function htmlText(html) {
+  const low = html.toLowerCase();
+  const out = [];
+  let i = 0;
+  while (i < html.length) {
+    const lt = html.indexOf('<', i);
+    if (lt < 0) { out.push(html.slice(i)); break; }
+    out.push(html.slice(i, lt), ' ');
+    const skip = low.startsWith('<!--', lt) ? '-->' : ['script', 'style', 'noscript', 'svg'].filter((t) => low.startsWith('<' + t, lt) && !/[\w-]/.test(low[lt + 1 + t.length] || '')).map((t) => '</' + t)[0];
+    let from = lt;
+    if (skip) { const end = low.indexOf(skip, lt); if (end < 0) break; if (skip === '-->') { i = end + 3; continue; } from = end; }
+    const gt = html.indexOf('>', from);
+    if (gt < 0) break;
+    i = gt + 1;
+  }
+  return out.join('').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
+    .split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).filter((l, n, a) => l || a[n - 1]).join('\n').trim();
+}
 
 // ---- web -------------------------------------------------------------------------------------
 
 const blocked = new net.BlockList();
 for (const [a, n] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['224.0.0.0', 4], ['240.0.0.0', 4]]) blocked.addSubnet(a, n, 'ipv4');
-for (const [a, n] of [['::', 128], ['::1', 128], ['64:ff9b::', 96], ['64:ff9b:1::', 48], ['2002::', 16], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8]]) blocked.addSubnet(a, n, 'ipv6');
+for (const [a, n] of [['::', 96], ['::ffff:0:0:0', 96], ['100::', 64], ['2001::', 32], ['2001:db8::', 32], ['fec0::', 10], ['64:ff9b::', 96], ['64:ff9b:1::', 48], ['2002::', 16], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8]]) blocked.addSubnet(a, n, 'ipv6');
 
 /** Is this address on this computer or a private network? */
 export function isPrivateAddress(ip) {

@@ -115,8 +115,11 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
     const bin = which('git', process.platform === 'win32' ? ['.exe'] : ['']);
     if (!bin) return { code: -1, out: '', err: 'Git is not installed' };
     const nul = process.platform === 'win32' ? 'NUL' : '/dev/null';
-    const own = await run(bin, ['config', '--local', '--name-only', '--get-regexp', '^(filter\\..*|include.*)\\.(clean|smudge|process|path)$'], { timeout: 8000 });
-    if (own.out.split('\n').some((l) => l.trim() && !/^filter\.lfs\./i.test(l.trim()))) return { code: -1, out: '', err: "This repository's git settings start other programs, so Conduit does not run git here." };
+    const own = await run(bin, ['config', '--show-scope', '--name-only', '--get-regexp', '^(filter\\..*|include.*)\\.(clean|smudge|process|path)$'], { timeout: 8000 });
+    // Exit code 1 means there are none. Anything else means git could not say, so do not go on.
+    if (own.code !== 0 && own.code !== 1) return { code: -1, out: '', err: own.err };
+    // Settings can sit in the folder's own config or in its worktree config. Your own (global) settings are trusted.
+    if (own.out.split('\n').map((l) => l.trim().split(/\s+/)).some(([scope, name]) => name && !['global', 'system'].includes(scope) && !/^filter\.lfs\./i.test(name))) return { code: -1, out: '', err: "This repository's git settings start other programs, so Conduit does not run git here." };
     return run(bin, ['--literal-pathspecs', '-c', 'core.fsmonitor=false', '-c', `core.hooksPath=${nul}`, '-c', 'core.sshCommand=', ...args], { timeout: 8000, max: 400_000 });
   }
   /** A path from the page, checked to be inside the project after links are followed. */
@@ -160,7 +163,7 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
       const check = await git('rev-parse', '--is-inside-work-tree');
       if (check.code !== 0 || check.out.trim() !== 'true') return { repo: false, files: [], reason: /settings start/.test(check.err) ? check.err : '' };
       const [st, br] = await Promise.all([
-        git('status', '--porcelain=v1', '-z'),
+        git('status', '--porcelain=v1', '-z', '--ignore-submodules=dirty'),
         git('branch', '--show-current'),
       ]);
       const parts = st.out.split('\0');
@@ -178,10 +181,10 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
     'POST /api/git/diff': async (b) => {
       const rel = String(b.path || '');
       const full = inProject(rel);
-      const d = await git('diff', '--no-color', '--no-ext-diff', '--no-textconv', 'HEAD', '--', rel);
+      const d = await git('diff', '--no-color', '--no-ext-diff', '--no-textconv', '--ignore-submodules=dirty', 'HEAD', '--', rel);
       let text = d.out, untracked = false;
       if (d.code !== 0 || !text.trim()) {
-        const st = await git('status', '--porcelain=v1', '-z', '--', rel);
+        const st = await git('status', '--porcelain=v1', '-z', '--ignore-submodules=dirty', '--', rel);
         if (st.out.startsWith('??')) { untracked = true; try { text = fs.readFileSync(full, 'utf8'); } catch { text = ''; } } else text = d.out;
       }
       return { path: rel, text, untracked };
