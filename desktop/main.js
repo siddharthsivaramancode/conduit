@@ -21,8 +21,18 @@ function argValue(name) {
   return null;
 }
 
-const requestedCwd = argValue('--cwd') || argValue('-C') || process.env.CONDUIT_CWD || process.cwd();
-const cwd = path.resolve(requestedCwd);
+const LAST = path.join(HOME, 'last-project.txt');
+
+/** The project to work in. The downloaded app is started by a double click, so it asks instead of using its own folder. */
+async function projectFolder() {
+  const given = argValue('--cwd') || argValue('-C') || process.env.CONDUIT_CWD;
+  if (given || !app.isPackaged || SMOKE) return path.resolve(given || process.cwd());
+  let last = ''; try { last = fs.readFileSync(LAST, 'utf8').trim(); } catch {}
+  const r = await dialog.showOpenDialog({ title: 'Choose the project folder to open in Conduit', buttonLabel: 'Open project', properties: ['openDirectory', 'createDirectory'], ...(last && fs.existsSync(last) ? { defaultPath: last } : {}) });
+  if (r.canceled || !r.filePaths[0]) return null;
+  try { fs.mkdirSync(HOME, { recursive: true }); fs.writeFileSync(LAST, r.filePaths[0]); } catch {}
+  return r.filePaths[0];
+}
 const port = Number(process.env.CONDUIT_PORT) || 0;
 
 app.setName(APP);
@@ -119,6 +129,8 @@ if (!lock) {
 
   app.whenReady().then(async () => {
     try {
+      const cwd = await projectFolder();
+      if (!cwd) { quitting = true; return app.quit(); }
       server = await startApp({ cwd, open: false, quiet: true, port });
       createWindow(server.url);
     } catch (e) {

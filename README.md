@@ -63,6 +63,10 @@ Claude then has an `ask` tool for things like "summarise this log" or "find ever
 
 ## Desktop app
 
+**On Windows,** download `Conduit-windows-x64.zip` from the [latest release](https://github.com/siddharthsivaramancode/conduit/releases/latest), extract it and open `Conduit.exe`. It asks which project folder to work in. The app is not signed, so Windows may warn about an unknown publisher; the release page lists a checksum. It does not update itself.
+
+Or run it from the source on any system:
+
 ```sh
 npm install        # once, to get Electron
 conduit app
