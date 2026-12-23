@@ -51,3 +51,7 @@ Conduit asks each provider for its live model list and keeps only chat-capable m
 - Local Ollama and LM Studio lists pass through the same non-chat id filter, so embedding models are hidden there too.
 
 Provider catalogs can still be stale: a listed model may answer 404, 429, 503 or 402 when called, or a local server may list a model its backend cannot load. The timeout and fallback route handles those at request time. A running local server that is actually broken (for example Ollama returning 500 for every model) still looks ready because readiness only checks that `/models` answers; the request error falls through to the next route entry. Run `npm run test:models` to probe every offered chat model; the report counts usable chat replies separately from raw HTTP 200 responses. See [`reports/model-audit.md`](../reports/model-audit.md).
+
+## Models that never answer
+
+A provider can list a model that does not reply. For NVIDIA, Conduit sends each chat model one tiny request, at most every few hours, and remembers the result in `~/.conduit/health.json`. The model menu shows which ones answer and how fast. The others stay in the menu, but move to the back of your route until they work again. **Check again** repeats the test.

@@ -67,12 +67,16 @@
   const shortModel = (m) => String(m || '').split('/').pop().replace(/:free$/, '').replace(/-free$/, '');
   const provName = (id) => S.st?.providers.find((p) => p.id === id)?.name || id;
   const wireOf = (id) => S.st?.providers.find((p) => p.id === id)?.wire || '#eeeeee';
+  /** What Conduit found out about a model: { state: ok, slow, down or gone, ms }. */
+  const healthOf = (provider, model) => S.catalog?.find((g) => g.id === provider)?.health?.[model];
+  const BAD = { slow: 'too slow right now', down: 'having problems', gone: 'not on your account' };
+  const firstGood = (route) => route.find((r) => !BAD[healthOf(r.provider, r.model)?.state]) || route[0];
   const routeKey = (r) => `${r.provider}/${r.model}`;
   /** The route as rows for the wiring diagram: which model is live, and which were skipped and why. */
   function wireRows(max = 5) {
     const v = S.current ? view(S.current) : null, route = routeOf();
-    const live = v?.via && route.some((r) => routeKey(r) === routeKey(v.via)) ? routeKey(v.via) : route[0] && routeKey(route[0]);
-    return route.slice(0, max).map((r) => ({ name: provName(r.provider), model: shortModel(r.model), wire: wireOf(r.provider), live: routeKey(r) === live, down: v?.down.get(routeKey(r)) || '' }));
+    const live = v?.via && route.some((r) => routeKey(r) === routeKey(v.via)) ? routeKey(v.via) : route[0] && routeKey(firstGood(route));
+    return route.slice(0, max).map((r) => ({ name: provName(r.provider), model: shortModel(r.model), wire: wireOf(r.provider), live: routeKey(r) === live, down: v?.down.get(routeKey(r)) || BAD[healthOf(r.provider, r.model)?.state] || '' }));
   }
   const routeOf = () => (S.current ? view(S.current).route : S.draft.route) || [];
   const modeOf = () => (S.current ? view(S.current).mode : S.draft.mode) || 'ask';
@@ -83,7 +87,8 @@
   const ide = window.createIde({
     $, h, esc, api, toast, ICON, state: () => S.st,
     addToPrompt(text) { const i = $('#input'); i.value += (i.value && !/\s$/.test(i.value) ? ' ' : '') + text; autosize(); if (ide.view === 'code') ide.setView('split'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); },
-    onLayout(v) { closePops(); brain?.layout(v); },
+    onLayout() { closePops(); brain?.layout(); },
+    trace: (p) => brain?.trace(p), onRecall: (id) => brain.recall(id),
   });
   brain = window.createBrain({ $, h, esc, api, toast, ide, state: () => S.st, wireOf, openChat: (id) => selectChat(id), addToPrompt: (t) => { const i = $('#input'); i.value = t + i.value; autosize(); i.focus(); } });
 
@@ -435,7 +440,7 @@
   async function selectChat(id) {
     closePops();
     $('#app').classList.remove('side-open');
-    if (id && ide.view === 'code') ide.setView('split');
+    if (id) ide.talk('chat');
     S.current = id;
     S.unread.delete(id);
     $('#hello')?.setAttribute('hidden', '');
@@ -559,7 +564,7 @@
     $('.mode-dot', $('#mode-btn')).className = 'mode-dot ' + mode;
     const r = routeOf();
     // The model that is answering now, or the first one before anything was sent.
-    const first = r.find((x) => v?.via && routeKey(x) === routeKey(v.via)) || r[0];
+    const first = r.find((x) => v?.via && routeKey(x) === routeKey(v.via)) || firstGood(r);
     const sideRoute = $('#side-route');
     const rows = wireRows();
     const hot = rows.find((x) => x.live)?.wire || '#eeeeee';
@@ -586,7 +591,7 @@
     send.title = busy ? 'Stop (Esc)' : 'Send (Enter)';
     send.disabled = !busy && !$('#input').value.trim();
     $('#foot').textContent = first
-      ? `${MODES[mode][1]} · ${r.length > 1 ? `Falls back through ${r.length} models` : 'One model, no fallback'} · Shift+Tab to change mode`
+      ? `${MODES[mode][1]}. ${r.length > 1 ? `${r.length - 1} more model${r.length > 2 ? 's' : ''} standing by` : 'No model standing by'}.`
       : 'Pick a model to start';
     const folder = S.st?.cwd || '';
     $('#folder-name').textContent = folder.split(/[\\/]/).filter(Boolean).pop() || folder;
@@ -662,7 +667,7 @@
   }
   function onEvent({ type, chat, data }) {
     if (type === 'chats') { S.chats = data; for (const c of data) { const v = S.views.get(c.id); if (v && c.title) v.title = c.title; } renderChats(); if (S.current) refreshChrome(); return; }
-    if (type.startsWith('crew_')) { if (type === 'crew_done') ide.refresh(); return crewEvent(type, data); }
+    if (type.startsWith('crew_')) { if (type === 'crew_done') { ide.refresh(); brain.reload(); } return crewEvent(type, data); }
     if (type.startsWith('team_')) return brain.onEvent(type, data);
     if (type.startsWith('term_')) return ide.onEvent(type, data);
     if (!chat) return;
@@ -687,7 +692,7 @@
         { const root = v.turn?.root; v.busy = false; finishTurn(v, data);
         if (data?.via) { v.via = data.via; v.down.delete(routeKey(data.via)); if (root) paintHead(root, v.via); }
         if (chat !== S.current) S.unread.add(chat);
-        refreshChrome(); renderChats(); ide.refresh(); break; }
+        refreshChrome(); renderChats(); ide.refresh(); brain.reload(); break; }
       case 'error':
         v.busy = false; setWorking(v, false); errorCard(v, data.message); finishTurn(v, {});
         refreshChrome(); renderChats(); break;
@@ -768,6 +773,16 @@
     $('#model-search').focus();
     try { await loadCatalog(); } catch (e) { $('#model-body').insertAdjacentHTML('beforeend', `<div class="mp-empty">${esc(e.message)}</div>`); return; }
     if (!pop.hidden) renderPicker();
+    checkModels();
+  }
+  /** Ask the server to try the models whose state is not known yet. Every open menu shows the result. */
+  async function checkModels(force) {
+    if (S.checking) return;
+    const due = (S.catalog || []).filter((g) => g.probe && (force || g.stale)); if (!due.length) return;
+    S.checking = true; const paint = () => { if (!$('#model-pop').hidden) renderPicker(); };
+    paint();
+    try { await Promise.all(due.map((g) => api('/api/models/check', { provider: g.id }))); await loadCatalog(true); } catch (e) { toast(e.message); }
+    S.checking = false; paint(); refreshChrome(); if (!S.current) showHello();
   }
 
   const ORDER = ['opencode', 'nvidia', 'openrouter', 'gemini', 'groq', 'kilo', 'cloudflare', 'zai', 'pollinations', 'ollama', 'lmstudio'];
@@ -786,7 +801,7 @@
     if (route.length && !q) {
       out.push(`<div class="mp-sec"><span class="name">Your route</span><span class="grow"></span><span>tries top to bottom</span></div><div class="route-list">`);
       route.forEach((r, i) => {
-        out.push(`<div class="rrow"><span class="n">${i + 1}</span><span class="sdot" style="background:${r.ready === false ? '#555' : wireOf(r.provider)}"></span><span class="rp">${esc(provName(r.provider))}</span><span class="rm" title="${esc(r.model)}">${esc(r.model)}</span>
+        out.push(`<div class="rrow"><span class="n">${i + 1}</span><span class="sdot" style="background:${r.ready === false ? '#555' : wireOf(r.provider)}"></span><span class="rp">${esc(provName(r.provider))}</span><span class="rm" title="${esc(r.model)}">${esc(shortModel(r.model))}</span>${BAD[healthOf(r.provider, r.model)?.state] ? `<span class="hw">${BAD[healthOf(r.provider, r.model).state]}</span>` : ''}
           <span class="rc"><button class="icon-btn" type="button" data-up="${i}" title="Move up" ${i ? '' : 'disabled'}>${ICON.up}</button><button class="icon-btn" type="button" data-down="${i}" title="Move down" ${i < route.length - 1 ? '' : 'disabled'}>${ICON.down}</button><button class="icon-btn" type="button" data-rm="${i}" title="Remove">${ICON.x}</button></span></div>`);
       });
       out.push('</div>');
@@ -819,7 +834,7 @@
       const badge = g.engine ? (g.ready ? '<span class="badge free">Free · no key</span>' : '<span class="badge">Not installed</span>')
         : g.local ? (g.ready ? '<span class="badge free">Local</span>' : '<span class="badge">Not running</span>')
           : g.ready ? '<span class="badge free">Ready</span>' : '<span class="badge key">Needs a free key</span>';
-      out.push(`<div class="mp-sec"><span class="name">${esc(g.name)}</span>${badge}<span class="grow"></span></div>`);
+      out.push(`<div class="mp-sec"><span class="name">${esc(g.name)}</span>${g.probe && S.checking ? '<span class="spin"></span><span>Trying each one, up to a minute</span>' : g.probe && Object.keys(g.health).length ? `<span>${Object.values(g.health).filter((x) => x.state === 'ok').length} of ${g.models.length} answer</span>` : badge}<span class="grow"></span>${g.probe && !S.checking ? '<button class="mini" type="button" data-check>Check again</button>' : ''}</div>`);
       if (!g.ready && !g.engine && !g.local && !p.keyless) {
         out.push(`<div class="keyline" data-prov="${g.id}"><input type="password" placeholder="Paste your ${esc(g.name)} key" autocomplete="off" spellcheck="false">${(p.extraEnv || []).map((x) => `<input data-extra="${x}" placeholder="${x}" autocomplete="off" spellcheck="false">`).join('')}<button class="btn" type="button" data-savekey>Save</button>${g.signup ? `<a class="mini" href="${esc(g.signup)}" target="_blank" rel="noreferrer" style="align-self:center;text-decoration:none">Get one</a>` : ''}</div>`);
       }
@@ -828,10 +843,13 @@
         continue;
       }
       const shown = q ? models : models.slice(0, g.id === 'openrouter' || g.id === 'nvidia' ? 40 : 30);
+      let brokeShown = false;
       for (const m of shown) {
         const inRoute = route.findIndex((r) => r.provider === g.id && r.model === m);
         const free = /:free$|-free$/.test(m) || g.engine || g.local;
-        out.push(`<div class="mrow${g.ready ? '' : ' locked'}" data-p="${g.id}" data-m="${esc(m)}" ${g.ready ? '' : 'title="Add a key first"'}><span class="mn" title="${esc(m)}">${esc(m)}</span>${free && !g.local ? '<span class="badge free">free</span>' : ''}${inRoute === 0 ? `<span class="check">${ICON.check}</span>` : inRoute > 0 ? `<span class="badge">fallback ${inRoute}</span>` : g.ready ? '<button class="mini fb" type="button" data-fb>+ Fallback</button>' : ''}${g.ready ? `<button class="mini star${favs.has(g.id + '\u0000' + m) ? ' on' : ''}" type="button" data-star title="Favorite">★</button>` : ''}</div>`);
+        const hs = g.health?.[m], bad = BAD[hs?.state];
+        if (bad && !brokeShown) { brokeShown = true; out.push('<div class="mp-broke">Listed by the provider, but not working for you now</div>'); }
+        out.push(`<div class="mrow${g.ready ? '' : ' locked'}${bad ? ' bad' : ''}" data-p="${g.id}" data-m="${esc(m)}" ${g.ready ? '' : 'title="Add a key first"'}><span class="mn" title="${esc(m)}">${esc(m)}</span>${bad ? `<span class="hw">${bad}</span>` : hs?.ms ? `<span class="hs">${hs.ms < 950 ? 'fast' : `${Math.round(hs.ms / 1000)}s`}</span>` : free && !g.local ? '<span class="badge free">free</span>' : ''}${inRoute === 0 ? `<span class="check">${ICON.check}</span>` : inRoute > 0 ? `<span class="badge">fallback ${inRoute}</span>` : g.ready ? '<button class="mini fb" type="button" data-fb>+ Fallback</button>' : ''}${g.ready ? `<button class="mini star${favs.has(g.id + '\u0000' + m) ? ' on' : ''}" type="button" data-star title="Favorite">★</button>` : ''}</div>`);
         rows++;
       }
       if (!q && models.length > shown.length) out.push(`<div class="mrow locked"><span class="mn">${models.length - shown.length} more, search to find them</span></div>`);
@@ -841,6 +859,7 @@
     $('#mp-note').textContent = S.current ? 'Changes apply to this chat' : 'Applies to the new chat';
     mpHl = -1;
 
+    body.querySelectorAll('[data-check]').forEach((b) => { b.onclick = (e) => { e.stopPropagation(); checkModels(true); }; });
     body.querySelectorAll('[data-up]').forEach((b) => { b.onclick = () => moveRoute(+b.dataset.up, -1); });
     body.querySelectorAll('[data-down]').forEach((b) => { b.onclick = () => moveRoute(+b.dataset.down, 1); });
     body.querySelectorAll('[data-rm]').forEach((b) => { b.onclick = () => { const r = routeOf().slice(); r.splice(+b.dataset.rm, 1); setRoute(r); }; });
@@ -1113,15 +1132,18 @@
       { label: 'Change mode', hint: 'Shift Tab', run: () => { const k = Object.keys(MODES); setMode(k[(k.indexOf(modeOf()) + 1) % k.length]); } },
       { label: 'Open a file', hint: 'Ctrl P', run: () => openPalette('files') },
       { label: 'New file', hint: '', run: () => ide.newFile() },
-      { label: 'Brain: every chat, file and agent', hint: 'Ctrl Shift B', run: () => ide.side('brain') },
+      { label: 'Mind: the map of this project', hint: 'Ctrl Shift B', run: () => ide.showMind() },
+      { label: 'Memory: everything you asked', hint: '', run: () => ide.side('brain') },
+      { label: 'Team: give agents a job', hint: '', run: () => ide.talk('team') },
+      { label: 'Check which models answer', hint: '', run: () => { openModelPicker(); checkModels(true); } },
       { label: 'Files', hint: 'Ctrl Shift E', run: () => ide.side('files') },
       { label: 'Search in all files', hint: 'Ctrl Shift F', run: () => ide.side('search') },
       { label: 'Changes since the last commit', hint: 'Ctrl Shift G', run: () => ide.side('changes') },
       { label: 'Terminal', hint: 'Ctrl `', run: () => ide.terminal() },
       { label: 'Select chats to delete', hint: '', run: () => { ide.side('chats'); picker.on = true; renderChats(); }, off: !S.chats.length },
       { label: 'Layout: chat only', hint: '', run: () => ide.setView('chat') },
-      { label: 'Layout: code and chat', hint: '', run: () => ide.setView('split') },
-      { label: 'Layout: code only', hint: '', run: () => ide.setView('code') },
+      { label: 'Layout: everything', hint: '', run: () => ide.setView('split') },
+      { label: 'Layout: mind and code only', hint: 'Ctrl J', run: () => ide.setView('code') },
       { label: 'Show or hide the side panel', hint: 'Ctrl B', run: () => ide.toggleSide() },
       { label: 'Regenerate last answer', hint: '', run: () => v && regenerate(v), off: !v || v.busy },
       { label: 'Export this chat as Markdown', hint: '', run: () => exportChat(), off: !v },
@@ -1228,7 +1250,7 @@
     });
     document.addEventListener('mousedown', (e) => {
       if (!e.target.closest('.pop, #model-btn, #mode-btn')) { $('#model-pop').hidden = true; $('#mode-pop').hidden = true; $('#model-btn').classList.remove('on'); $('#mode-btn').classList.remove('on'); }
-      if (innerWidth <= 980 && !e.target.closest('.side, .rail, .menu, .toast') && $('#app').classList.contains('side-open')) ide.toggleSide();
+      if (innerWidth <= 980 && !e.target.closest('.side, #t-side, .menu, .toast') && $('#app').classList.contains('side-open')) ide.toggleSide();
     });
     S.typedAt = 0;
     document.addEventListener('keydown', () => { S.typedAt = Date.now(); }, true);
@@ -1271,8 +1293,8 @@
     S.chats = S.st.chats;
     connect();
     newChat();
-    renderChats(); ide.refresh(true);
-    loadCatalog().catch(() => {});
+    renderChats(); ide.refresh(true); brain.layout();
+    loadCatalog().then(() => { refreshChrome(); if (!S.current) showHello(); checkModels(); }).catch(() => {});
     setInterval(async () => { try { const st = await api('/api/state'); S.st = st; if (!S.current) showHello(); refreshChrome(); } catch {} }, 60_000);
   }
   start();

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { Agent, defaultRoute } from '../agent.js';
+import { checkModels, healthOf, healthWord, needsCheck, sortByHealth } from '../health.js';
 import { PROVIDERS, keyNames, byId, ready, listModels, localUp, useCustom, verifyProvider, modelAllowed, keySource, pruneRoute } from '../providers.js';
 import { loadConfig, update, configPath, listSessions, loadSession, HOME } from '../config.js';
 import { detect } from '../crew.js';
@@ -358,7 +359,8 @@ export async function inline({ cwd = process.cwd(), mode, model, initial, resume
       const ok = p.local || p.engine ? await localUp(p) : ready(p, cfg);
       let models = [];
       if (ok) { try { models = await listModels(p, cfg); } catch { models = p.models.slice(); } }
-      return { p, ok, models: models.filter((m) => modelAllowed(p, m)) };
+      if (ok && needsCheck(p, models)) { out(`  ${c.dim(`Checking which ${p.name} models answer. This takes up to a minute.`)}`); try { await checkModels(p, cfg); } catch {} }
+      return { p, ok, models: sortByHealth(p.id, models.filter((m) => modelAllowed(p, m))) };
     }));
     const items = [];
     for (const g of groups.filter((x) => x.ok)) {
@@ -367,7 +369,7 @@ export async function inline({ cwd = process.cwd(), mode, model, initial, resume
     }
     if (!items.length) { out(c.warn('  No matching models for providers that are ready.')); return null; }
     const best = items.slice(0, 80);
-    best.forEach((it, i) => out(`  ${c.primary(String(i + 1).padStart(3))}  ${pad(short(it.model), 34)} ${c.dim(it.name)}`));
+    best.forEach((it, i) => out(`  ${c.primary(String(i + 1).padStart(3))}  ${pad(short(it.model), 34)} ${c.dim(it.name)}${healthWord(it) ? c.warn(`  ${healthWord(it)}`) : healthOf(it) ? c.dim('  answers') : ''}`));
     if (items.length > best.length) out(`  ${c.faint(`… ${items.length - best.length} more; type a provider/model or search more`)}`);
     const ans = await ask(`  ${c.primary('›')} Pick a number or provider/model: `);
     if (ans === null) return null;

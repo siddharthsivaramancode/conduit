@@ -7,6 +7,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { Agent, defaultRoute, bestRoute, BEST } from '../agent.js';
+import { checkModels, healthOf, healthWord, needsCheck, sortByHealth } from '../health.js';
 import { PROVIDERS, keyNames, byId, ready, listModels, localUp, useCustom, verifyProvider, modelAllowed } from '../providers.js';
 import { loadConfig, update, configPath, listSessions, loadSession } from '../config.js';
 import { detect, runHeadless, openWindow } from '../crew.js';
@@ -540,6 +541,7 @@ export async function tui({ cwd = process.cwd(), mode, model, initial, resume, s
       const ok = p.local || p.engine ? await localUp(p) : ready(p, cfg);
       let models = p.models.slice();
       if (ok || p.publicList) { try { models = await listModels(p, cfg); } catch {} }
+      if (ok && needsCheck(p, models)) checkModels(p, cfg).then(() => { if (S.dialog?.title === title && !S.dialog.search) modelDialog({ title, onPick }); }).catch(() => {});
       return { p, ok, models };
     }));
     if (S.dialog?.title !== title) return;
@@ -557,7 +559,7 @@ export async function tui({ cwd = process.cwd(), mode, model, initial, resume, s
     }
     for (const g of groups.filter((x) => x.ok)) {
       items.push({ header: true, label: g.p.name, note: g.p.free });
-      for (const m of g.models.slice(0, 80)) items.push({ label: m, right: tag(g.p, m), group: g.p.name, value: { provider: g.p.id, model: m } });
+      for (const m of sortByHealth(g.p.id, g.models).slice(0, 80)) items.push({ label: m, dimmed: !!healthWord({ provider: g.p.id, model: m }), right: healthWord({ provider: g.p.id, model: m }) || (healthOf({ provider: g.p.id, model: m }) ? '✓ answers' : tag(g.p, m)), group: g.p.name, value: { provider: g.p.id, model: m } });
     }
     const locked = groups.filter((x) => !x.ok && !x.p.local && !x.p.engine);
     if (locked.length) {
@@ -618,7 +620,7 @@ export async function tui({ cwd = process.cwd(), mode, model, initial, resume, s
       { header: true, label: 'Free with a key', note: 'enter opens the sign-up page, then paste the key' },
       ...list.map((p) => ({ label: `${ready(p, cfg) ? '✓' : '○'} ${p.name}`, right: cut(p.free, 46), value: { provider: p } })),
       { header: true, label: 'Then' },
-      { label: 'Use the recommended model order', right: 'Kimi K3.1 → GLM 5.3 → … → OpenCode', value: { best: true } },
+      { label: 'Use the recommended model order', right: 'best free models that answer now', value: { best: true } },
     ];
     openDialog({ title: 'Set up free models', items, sel, width: 90, footer: '↑↓ move · enter choose · esc close',
       onPick: async (it) => {

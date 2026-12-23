@@ -1,4 +1,5 @@
 import { byId, baseURL, keyFor, ready } from './providers.js';
+import { healthWord, isBad, remember, stateOf } from './health.js';
 
 export class ProviderError extends Error {
   constructor(provider, status, body) {
@@ -241,24 +242,32 @@ export function textToolCalls(text, names) {
  */
 const resting = new Map(); // "provider/model" -> time it can be tried first again
 
-export async function routed({ route, cfg, onSwitch, on = {}, ...rest }) {
+export async function routed({ route, cfg, onSwitch, on = {}, told, ...rest }) {
   const now = Date.now();
   const all = route.filter((r) => { const p = byId(r.provider); return p && ready(p, cfg); });
-  // Providers that just failed go to the back of the line for a minute, so each step does not retry them first.
-  const usable = [...all.filter((r) => !(resting.get(r.provider + '/' + r.model) > now)), ...all.filter((r) => resting.get(r.provider + '/' + r.model) > now)];
+  // Models that just failed, or that a check found dead, go to the back of the line, so no step waits for them first.
+  const back = (r) => resting.get(r.provider + '/' + r.model) > now || isBad(r);
+  const usable = [...all.filter((r) => !back(r)), ...all.filter(back)];
   if (!usable.length) throw new ProviderError('route', 0, 'No provider on the route has a key. Add one with /keys, or start Ollama.');
+  // Say it once per chat when the first choice is passed over, so nobody wonders why another model answers.
+  if (told && usable[0] !== all[0] && healthWord(all[0]) && !told.has(all[0].provider + '/' + all[0].model)) {
+    told.add(all[0].provider + '/' + all[0].model);
+    onSwitch?.({ from: all[0], to: usable[0], reason: healthWord(all[0]) });
+  }
   let last;
   for (let i = 0; i < usable.length; i++) {
     const r = usable[i];
-    let shown = false;
-    const wrap = { text: (d) => { shown = true; on.text?.(d); }, think: (d) => { shown = true; on.think?.(d); } };
+    let shown = false; const began = Date.now(); let first = 0;
+    const wrap = { text: (d) => { shown = true; first ||= Date.now(); on.text?.(d); }, think: (d) => { shown = true; first ||= Date.now(); on.think?.(d); } };
     try {
       const out = await complete({ ...rest, cfg, provider: r.provider, model: r.model, on: wrap });
+      remember(r, 'ok', (first || Date.now()) - began);
       return { ...out, via: r };
     } catch (e) {
       if (rest.signal?.aborted) throw e;
       last = e;
       const next = usable[i + 1];
+      if (e instanceof ProviderError && stateOf(e) && !shown) remember(r, stateOf(e));
       if (e instanceof ProviderError && e.passOn) resting.set(r.provider + '/' + r.model, Date.now() + (e.status === 429 ? 60_000 : 5 * 60_000));
       if (shown || !(e instanceof ProviderError) || !e.passOn || !next) throw e;
       onSwitch?.({ from: r, to: next, reason: switchReason(e), error: e.message });

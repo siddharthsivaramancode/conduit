@@ -7,6 +7,7 @@ import { TOOLS, schemas, SHELL, badArgs } from './tools.js';
 import { plain, reveal, mapStrings, safePath, isInside, isSecret, isGuarded, isRisky, realPath, childEnv, redact } from './safe.js';
 import { routed, ProviderError, switchReason } from './llm.js';
 import { runOpenCode } from './engines/opencode.js';
+import { isBad } from './health.js';
 import { PROVIDERS, byId, ready, localUp, listModels, useCustom, pruneRoute, modelAllowed, keyNames, keyValues } from './providers.js';
 import { loadConfig, saveSession } from './config.js';
 
@@ -39,7 +40,7 @@ Environment: ${os.platform()} ${os.release()}, shell: ${SHELL.name}, project fol
 /** Build a sensible route when the user has not picked one: local model first if running, then every provider with a key. */
 /** Best free models first, from research in late 2026. Only entries whose provider is ready are used. */
 export const BEST = [
-  ['nvidia', 'nvidia/nemotron-3.5-lightning-30b-a3b'], ['nvidia', 'poolside/laguna-xs-2.1'], ['nvidia', 'qwen/qwen4-35b-a3b'],
+  ['nvidia', 'nvidia/nemotron-3.5-lightning-30b-a3b'], ['nvidia', 'poolside/laguna-xs-2.1'], ['nvidia', 'nvidia/nemotron-3-ultra-550b-a55b'],
   ['gemini', 'gemini-helium'], ['groq', 'openai/gpt-oss-120b'], ['gemini', 'gemini-3-flash-preview'],
   ['opencode', 'opencode/deepseek-v4.1-flash-free'], ['opencode', 'opencode/big-pickle'],
   ['openrouter', 'openrouter/free'], ['kilo', 'kilo-auto/free'],
@@ -56,7 +57,7 @@ export async function bestRoute(cfg = loadConfig()) {
     if (p.local) { if (await localUp(p)) { const m = await listModels(p, cfg); const pick = m.find((x) => /coder|qwen|deepseek|gpt-oss/i.test(x)) || m[0]; if (pick) out.push({ provider: p.id, model: pick }); } }
     else if (!out.some((r) => r.provider === p.id) && ready(p, cfg) && p.models[0] && !p.engine) out.push({ provider: p.id, model: p.models[0] });
   }
-  return out;
+  return [...out.filter((r) => !isBad(r)), ...out.filter(isBad)];
 }
 
 export async function defaultRoute(cfg = loadConfig()) {
@@ -254,7 +255,7 @@ export class Agent extends EventEmitter {
       let res;
       try {
         res = await routed({
-          route, cfg: this.cfg, signal,
+          route, cfg: this.cfg, signal, told: (this.told ||= new Set()),
           messages: [sys, ...this.trimmed()],
           tools: this.toolSchemas(),
           onSwitch: (s) => this.emit('switch', s),

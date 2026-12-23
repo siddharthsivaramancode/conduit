@@ -4,85 +4,100 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Conduit</title>
-  <meta name="theme-color" content="#0a0a0a">
+  <meta name="theme-color" content="#000000">
   <link rel="icon" href="icon.svg">
   <link rel="stylesheet" href="app.css">
 </head>
 <body>
   <div class="app" id="app">
     <header class="bar">
+      <button class="icon-btn" id="t-side" type="button" title="Side panel (Ctrl B)" aria-label="Side panel"><svg viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="1.5"/><path d="M8 4v12"/></svg></button>
       <span class="brand"><img src="icon.svg" alt=""><span id="app-name">Conduit</span></span>
-      <button class="bar-btn" id="folder-btn" type="button" title="Change project folder"><svg viewBox="0 0 20 20"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H8l1.5 1.5h6A1.5 1.5 0 0 1 17 8v6.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5z"/></svg><span id="folder-name"></span></button>
-      <button class="quick" id="quick-btn" type="button"><svg viewBox="0 0 20 20"><circle cx="9" cy="9" r="5"/><path d="M13 13l4 4"/></svg><span>Open a file</span><kbd>Ctrl P</kbd></button>
-      <div class="views" id="views" role="group" aria-label="Layout">
-        <button type="button" data-view="chat">Chat</button><button type="button" data-view="split">Both</button><button type="button" data-view="code">Code</button>
-      </div>
+      <button class="bar-btn" id="folder-btn" type="button" title="Change project folder"><span id="folder-name"></span></button>
+      <button class="quick" id="quick-btn" type="button"><svg viewBox="0 0 20 20"><circle cx="9" cy="9" r="5"/><path d="M13 13l4 4"/></svg><span>Go to a file or command</span><kbd>Ctrl P</kbd></button>
       <button class="bar-btn" id="palette-btn" type="button" title="All commands (Ctrl Shift P)">Commands</button>
+      <button class="icon-btn" id="rail-term" type="button" title="Terminal (Ctrl `)" aria-label="Terminal"><svg viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="1.5"/><path d="M3 11.5h14"/></svg></button>
+      <button class="icon-btn" id="t-chat" type="button" title="Chat (Ctrl J)" aria-label="Chat"><svg viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="1.5"/><path d="M12 4v12"/></svg></button>
+      <button class="icon-btn" id="settings-btn" type="button" title="Settings" aria-label="Settings"><svg viewBox="0 0 20 20"><path d="M3 6h8M15 6h2M3 14h2M9 14h8"/><circle cx="13" cy="6" r="2"/><circle cx="7" cy="14" r="2"/></svg></button>
     </header>
 
-    <nav class="rail" id="rail" aria-label="Panels">
-      <button type="button" data-side="chats" title="Chats (Ctrl B hides)"><svg viewBox="0 0 20 20"><path d="M4 5h12v8H9l-3.5 3v-3H4z"/></svg><span>Chats</span></button>
-      <button type="button" data-side="files" title="Files (Ctrl Shift E)"><svg viewBox="0 0 20 20"><path d="M5 3h7l3 3v11H5z"/><path d="M12 3v3h3"/></svg><span>Files</span></button>
-      <button type="button" data-side="search" title="Search (Ctrl Shift F)"><svg viewBox="0 0 20 20"><circle cx="9" cy="9" r="5"/><path d="M13 13l4 4"/></svg><span>Search</span></button>
-      <button type="button" data-side="changes" title="Changes (Ctrl Shift G)"><svg viewBox="0 0 20 20"><circle cx="6" cy="5" r="1.8"/><circle cx="6" cy="15" r="1.8"/><circle cx="14" cy="8" r="1.8"/><path d="M6 7v6M14 10c0 2.5-4 2.5-7 4"/></svg><span>Changes</span><b id="rail-n" hidden></b></button>
-      <button type="button" data-side="brain" title="Brain: every chat, file and agent (Ctrl Shift B)"><svg viewBox="0 0 20 20"><rect x="7" y="7" width="6" height="6" rx="1"/><path d="M7 9H3.5M7 11.5H5V16M13 9h3.5M13 11.5h2V16M10 7V3.5"/></svg><span>Brain</span><b id="rail-live" hidden></b></button>
-      <i class="grow"></i>
-      <button type="button" id="rail-term" title="Terminal (Ctrl `)"><svg viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M6.5 8.5 9 10.5l-2.5 2M10.5 13h3"/></svg><span>Terminal</span></button>
-      <button type="button" id="settings-btn" title="Settings"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="2.6"/><path d="M10 2.8v2M10 15.2v2M2.8 10h2M15.2 10h2M4.9 4.9l1.4 1.4M13.7 13.7l1.4 1.4M4.9 15.1l1.4-1.4M13.7 6.3l1.4-1.4"/></svg><span>Settings</span></button>
-    </nav>
-
     <aside class="side" id="side">
+      <nav class="rail" id="rail" aria-label="Panels">
+        <button type="button" data-side="chats" title="Chats in this project">Chats</button>
+        <button type="button" data-side="brain" title="Everything you have asked, Claude Code included (Ctrl Shift B)">Memory</button>
+        <button type="button" data-side="files" title="Files (Ctrl Shift E)">Files</button>
+        <button type="button" data-side="search" title="Search in files (Ctrl Shift F)">Find</button>
+        <button type="button" data-side="changes" title="Changes since the last commit (Ctrl Shift G)">Git<b id="rail-n" hidden></b></button>
+      </nav>
       <section data-panel="chats" aria-label="Chats">
-        <div class="p-head"><h2>Chats</h2><button class="mini" id="chats-pick" type="button">Select</button></div>
-        <button class="new-chat" id="new-chat" type="button"><svg viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></svg><span>New chat</span><kbd>Ctrl N</kbd></button>
+        <div class="p-row"><button class="new-chat" id="new-chat" type="button"><svg viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></svg><span>New chat</span><kbd>Ctrl N</kbd></button><button class="mini" id="chats-pick" type="button">Select</button></div>
         <div class="p-find"><svg viewBox="0 0 20 20"><circle cx="9" cy="9" r="5"/><path d="M13 13l4 4"/></svg><input id="chat-search" placeholder="Search chats" aria-label="Search chats" autocomplete="off" spellcheck="false"></div>
         <ul class="chat-list" id="chat-list"></ul>
         <div class="sel-bar" id="chats-sel" hidden></div>
         <button class="side-route" id="side-route" type="button" title="Change the route (Ctrl K)"></button>
       </section>
       <section data-panel="files" aria-label="Files" hidden>
-        <div class="p-head"><h2>Files</h2><button class="mini" id="file-new" type="button">New file</button><button class="mini" id="folder-new" type="button">New folder</button><button class="mini" id="files-pick" type="button">Select</button></div>
+        <div class="p-row"><button class="mini" id="file-new" type="button">New file</button><button class="mini" id="folder-new" type="button">New folder</button><button class="mini" id="files-pick" type="button">Select</button></div>
         <div class="tree" id="tree" role="tree" aria-label="Project files" aria-multiselectable="true"></div>
         <div class="sel-bar" id="files-sel" hidden></div>
       </section>
       <section data-panel="search" aria-label="Search" hidden>
-        <div class="p-head"><h2>Search</h2></div>
         <div class="p-find"><input id="find-q" placeholder="Find in all files" aria-label="Find in all files" autocomplete="off" spellcheck="false"><button type="button" id="find-case" title="Match upper and lower case" aria-pressed="false">Aa</button><button type="button" id="find-re" title="Use a regular expression" aria-pressed="false">.*</button></div>
         <div class="p-body" id="find-out"></div>
       </section>
       <section data-panel="changes" aria-label="Changes" hidden>
-        <div class="p-head"><h2>Changes</h2><button class="mini" id="changes-refresh" type="button">Refresh</button><button class="mini" id="changes-pick" type="button">Select</button></div>
+        <div class="p-row"><button class="mini" id="changes-refresh" type="button">Refresh</button><button class="mini" id="changes-pick" type="button">Select</button></div>
         <div class="p-body" id="changes"></div>
         <div class="sel-bar" id="changes-sel" hidden></div>
       </section>
-      <section data-panel="brain" aria-label="Every chat" hidden>
-        <div class="p-head"><h2>Brain</h2><span class="p-n" id="brain-n"></span></div>
+      <section data-panel="brain" aria-label="Memory" hidden>
         <div class="p-find"><svg viewBox="0 0 20 20"><circle cx="9" cy="9" r="5"/><path d="M13 13l4 4"/></svg><input id="brain-q" placeholder="Search what was said" aria-label="Search every chat" autocomplete="off" spellcheck="false"></div>
         <div class="brain-src" id="brain-src" role="group" aria-label="Which chats"><button type="button" data-src="all">All</button><button type="button" data-src="conduit">Conduit</button><button type="button" data-src="claude">Claude</button></div>
         <ul class="brain-list" id="brain-list"></ul>
-        <label class="check"><input type="checkbox" id="brain-scope"><span>Include other projects</span></label>
+        <label class="check"><input type="checkbox" id="brain-scope"><span>Include other projects</span><span class="p-n" id="brain-n"></span></label>
         <div class="brain-claude" id="brain-claude" hidden><p id="brain-claude-text"></p><button class="btn" id="brain-claude-btn" type="button"></button></div>
       </section>
     </aside>
     <div class="drag" id="drag-side" role="separator" aria-orientation="vertical" aria-label="Resize the side panel" tabindex="0"></div>
 
     <div class="center">
-    <div class="stage">
-    <section class="editor" id="editor" aria-label="Editor">
+    <div class="work">
+    <section class="editor" id="editor" aria-label="Mind and code">
       <div class="tabs-bar" id="tabs-bar" role="tablist"></div>
-      <div class="ed-bodies" id="ed-bodies"><div class="ed-empty" id="ed-empty"><p>No file is open.</p><p>Pick one in Files, or press <kbd>Ctrl P</kbd> to find it by name.</p></div></div>
+      <div class="ed-bodies" id="ed-bodies">
+        <div class="map" id="map">
+          <canvas id="mind" tabindex="0" role="img" aria-label="Map of the project. Every file and chat on it is also listed in Files and Memory."></canvas>
+          <div id="map-cursors" aria-hidden="true"></div>
+          <p class="map-head" id="map-live" role="status"></p>
+          <p class="map-key" aria-hidden="true"><i class="k-c"></i>Conduit chat<i class="k-s"></i>Claude chat<i class="k-f"></i>File</p>
+          <div class="map-zoom"><button class="icon-btn" id="map-out" type="button" aria-label="Zoom out"><svg viewBox="0 0 20 20"><path d="M5 10h10"/></svg></button><button class="icon-btn" id="map-in" type="button" aria-label="Zoom in"><svg viewBox="0 0 20 20"><path d="M10 5v10M5 10h10"/></svg></button><button class="mini" id="map-fit" type="button" title="Show everything">Fit</button></div>
+          <p class="map-empty" id="map-empty" hidden></p>
+          <aside class="brain-card" id="brain-card" aria-label="Chat" hidden></aside>
+        </div>
+      </div>
     </section>
+    <section class="termbox" id="termbox" aria-label="Terminal" hidden>
+      <div class="drag flat" id="drag-term" role="separator" aria-orientation="horizontal" aria-label="Resize the terminal" tabindex="0"></div>
+      <div class="p-head"><h2>Terminal</h2><button class="mini danger" id="term-stop" type="button" hidden>Stop</button><button class="mini" id="term-clear" type="button">Clear</button><button class="icon-btn" id="term-close" type="button" aria-label="Close terminal"><svg viewBox="0 0 20 20"><path d="M5 5l10 10M15 5 5 15"/></svg></button></div>
+      <pre class="term-out" id="term-out" tabindex="0"></pre>
+      <form class="term-form" id="term-form"><span class="term-prompt">$</span><input id="term-in" aria-label="Command" autocomplete="off" spellcheck="false"></form>
+    </section>
+    </div>
     <div class="drag" id="drag-chat" role="separator" aria-orientation="vertical" aria-label="Resize the chat" tabindex="0"></div>
 
-    <section class="brain" id="brain" aria-label="Brain">
-      <div class="map" id="map">
-        <div class="map-head"><span id="map-live">No agent is working</span></div>
-        <div class="map-in"><svg id="map-wires" aria-hidden="true"></svg><div class="map-pads" id="map-pads"></div><div class="map-board" id="map-board"></div><div id="map-cursors" aria-hidden="true"></div></div>
-        <p class="map-empty" id="map-empty" hidden></p>
-        <aside class="brain-card" id="brain-card" aria-label="Chat" hidden></aside>
-      </div>
+    <main class="main">
+      <div class="progress" id="progress" aria-hidden="true"></div>
+      <header class="top">
+        <div class="talk" id="talk" role="group" aria-label="Chat or team"><button type="button" data-talk="chat">Chat</button><button type="button" data-talk="team">Team<b id="rail-live" hidden></b></button></div>
+        <div class="title-wrap"><div class="title" id="chat-title">New chat</div></div>
+        <div class="top-right">
+          <button class="usage-chip" id="usage-chip" type="button" hidden title="Token use in this chat"></button>
+          <button class="icon-btn" id="export-btn" title="Export chat as Markdown" aria-label="Export chat as Markdown"><svg viewBox="0 0 20 20"><path d="M10 3v10M6 9.5l4 4 4-4M4 16.5h12"/></svg></button>
+        </div>
+      </header>
+
       <div class="team" id="team">
-        <div class="p-head"><h2>Team</h2><button class="mini" id="team-link" type="button" title="Copies the one command that lets Claude Code read and write this board">Link Claude to board</button><button class="mini" id="team-clear" type="button" hidden>Clear</button></div>
+        <div class="p-row"><span class="grow"></span><button class="mini" id="team-link" type="button" title="Copies the one command that lets Claude Code read and write this board">Link Claude to board</button><button class="mini" id="team-clear" type="button" hidden>Clear</button></div>
         <div class="team-jobs" id="team-jobs"></div>
         <div class="team-board" id="team-board" aria-live="polite"></div>
         <form class="team-form" id="team-form">
@@ -93,18 +108,6 @@
           <div class="team-row"><button class="btn" id="team-say" type="button" title="Leave a note every agent will read">Post note</button><button class="btn primary" id="team-go" type="submit">Give job</button></div>
         </form>
       </div>
-    </section>
-
-    <main class="main">
-      <div class="progress" id="progress" aria-hidden="true"></div>
-      <header class="top">
-        <div class="title-wrap"><div class="title" id="chat-title">New chat</div></div>
-        <div class="top-right">
-          <button class="usage-chip" id="usage-chip" type="button" hidden title="Token use in this chat"></button>
-          <button class="icon-btn" id="export-btn" title="Export chat as Markdown" aria-label="Export chat as Markdown"><svg viewBox="0 0 20 20"><path d="M10 3v10M6 9.5l4 4 4-4M4 16.5h12"/></svg></button>
-        </div>
-      </header>
-
       <div class="scroll" id="scroll">
         <div class="threads" id="threads"></div>
       </div>
@@ -133,13 +136,6 @@
       <div class="pop mention-pop" id="mention-pop" hidden></div>
     </main>
 
-    </div>
-    <section class="termbox" id="termbox" aria-label="Terminal" hidden>
-      <div class="drag flat" id="drag-term" role="separator" aria-orientation="horizontal" aria-label="Resize the terminal" tabindex="0"></div>
-      <div class="p-head"><h2>Terminal</h2><button class="mini danger" id="term-stop" type="button" hidden>Stop</button><button class="mini" id="term-clear" type="button">Clear</button><button class="icon-btn" id="term-close" type="button" aria-label="Close terminal"><svg viewBox="0 0 20 20"><path d="M5 5l10 10M15 5 5 15"/></svg></button></div>
-      <pre class="term-out" id="term-out" tabindex="0"></pre>
-      <form class="term-form" id="term-form"><span class="term-prompt">$</span><input id="term-in" aria-label="Command" autocomplete="off" spellcheck="false"></form>
-    </section>
     </div>
 
     <footer class="status">
@@ -192,6 +188,7 @@
   <script src="diff.js"></script>
   <script src="wiring.js"></script>
   <script src="ide.js"></script>
+  <script src="graph.js"></script>
   <script src="brain.js"></script>
   <script src="app.js"></script>
 </body>

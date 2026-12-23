@@ -14,6 +14,7 @@ import { detect, runHeadless, openWindow } from './crew.js';
 import { SHELL, killTree } from './tools.js';
 import { safePath, isInside, realPath, which, childEnv, plain, openUrl } from './safe.js';
 import { search } from './search.js';
+import { checkModels, healthOf, isBad, needsCheck, sortByHealth } from './health.js';
 import { trash, restore, emptyOld } from './trash.js';
 import { actOf, brain, followClaude, hasClaude, inProject as onMap, recall } from './brain.js';
 import { boardFile, brief, claudePath, clearBoard, post, readBoard, runClaude } from './team.js';
@@ -81,7 +82,7 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
   function agentList() {
     const out = [{ id: 'claude', name: 'Claude Code', note: 'Uses your Claude plan', wire: CLAUDE_WIRE, ready: !!claudePath(), edits: 'files only' }];
     return defaultRoute(cfg).then((route) => {
-      for (const r of route.slice(0, 8)) { const p = byId(r.provider); out.push({ id: `conduit:${r.provider}/${r.model}`, name: r.model.split('/').pop().replace(/[:-]free$/, ''), note: p?.name || r.provider, wire: wireOf(r.provider), ready: true, edits: 'asks first' }); }
+      for (const r of route.slice(0, 8)) { const p = byId(r.provider); out.push({ id: `conduit:${r.provider}/${r.model}`, name: r.model.split('/').pop().replace(/[:-]free$/, ''), note: p?.name || r.provider, wire: wireOf(r.provider), ready: true, edits: 'asks first', slow: isBad(r) }); }
       for (const c of detect()) if (c.installed && c.headless) out.push({ id: 'crew:' + c.id, name: c.name, note: 'Follows its own rules', wire: '#D0D0D0', ready: true, edits: 'own rules' });
       return out;
     });
@@ -138,7 +139,7 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
 
   const routeView = (route) => route.map((r) => {
     const p = byId(r.provider);
-    return { ...r, name: p?.name || r.provider, wire: wireOf(r.provider), ready: !!p && ready(p, cfg) };
+    return { ...r, name: p?.name || r.provider, wire: wireOf(r.provider), ready: !!p && ready(p, cfg), health: healthOf(r)?.state || '' };
   });
 
   function chatList() {
@@ -240,9 +241,17 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
       const groups = await Promise.all(PROVIDERS.map(async (p) => {
         const ok = p.local ? await localUp(p) : ready(p, cfg);
         const models = (ok ? await listModels(p, cfg) : p.models.slice()).filter((m) => modelAllowed(p, m));
-        return { id: p.id, name: p.name, free: p.free, ready: ok, engine: p.engine || null, local: !!p.local, signup: p.signup, models };
+        const health = {}; for (const m of models) { const s = healthOf({ provider: p.id, model: m }); if (s) health[m] = { state: s.state, ms: s.ms }; }
+        return { id: p.id, name: p.name, free: p.free, ready: ok, engine: p.engine || null, local: !!p.local, signup: p.signup, models: sortByHealth(p.id, models), health, probe: ok && !!p.probe, stale: ok && needsCheck(p, models) };
       }));
       return { groups };
+    },
+    /** Try every model of one provider with a tiny request, to see which ones answer. */
+    'POST /api/models/check': async (b) => {
+      const p = byId(b.provider);
+      if (!p?.probe || !ready(p, cfg)) throw new Error('These models can not be checked');
+      const list = await checkModels(p, cfg);
+      return { ok: list.filter((m) => m.state === 'ok').length, total: list.length };
     },
     'GET /api/files': async (q) => {
       const dir = inProject(q.get('dir') || '.');
@@ -473,6 +482,7 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
     },
     'POST /api/hand/stop': async () => { crewCtl?.abort(); return { ok: true }; },
     'GET /api/brain': async (q) => ({ ...(await brain(project, { claude: !!cfg.brain?.claude, q: String(q.get('q') || '').slice(0, 200) })), claude: { found: hasClaude(), on: !!cfg.brain?.claude } }),
+    'GET /api/brain/map': async () => { const g = await git('ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.'); return search({ kind: 'map', root: project, list: g.code === 0 && g.out ? g.out.split('\0').slice(0, -1) : null }); },
     'GET /api/brain/chat': async (q) => recall(project, String(q.get('id')), { claude: !!cfg.brain?.claude }),
     'POST /api/brain/claude': async (b) => { cfg = update((x) => { (x.brain ||= {}).claude = b.on === true; }); for (const c of chats.values()) c.cfg = cfg; follow(); return { on: cfg.brain.claude }; },
     'GET /api/team': async () => ({ agents: await agentList(), jobs: jobList(), board: readBoard(project) }),

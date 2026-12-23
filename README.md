@@ -48,7 +48,8 @@ Free tiers change often; these were checked in December 2026. Conduit reads each
 - **Keeps going.** Rate limits, used-up credit, outages and models that hang all move the work to the next wire.
 - **Asks first.** You approve each edit and command, or allow a kind of step for the rest of the chat.
 - **Works as a team.** Give one job to Claude Code and several free models, watch their cursors move over your files, and read what they found on one shared board. [More about it](docs/team.md).
-- **Remembers.** The Brain wires every Conduit chat, and your Claude Code chats if you connect them, to the files they touched.
+- **Remembers.** The Mind is a map of your project. Every Conduit chat, and your Claude Code chats if you connect them, is wired to the files it touched.
+- **Skips models that never answer.** It tries NVIDIA's models for you, puts the working ones first and moves past the rest.
 - **Runs helpers.** For a big job, helper agents read different parts of the code at the same time.
 - **Drives OpenCode.** Pick an `opencode/…` model and its agent runs inside Conduit, with Conduit's permission prompts.
 - **Has no runtime dependencies.** The terminal app is plain Node.js. Electron is only needed for the desktop window.
@@ -74,7 +75,7 @@ npm install        # once, to get Electron
 conduit app
 ```
 
-![The desktop app asking before an edit, after switching from NVIDIA NIM to Groq](docs/images/desktop.jpg)
+![The desktop app: files, an open editor, a terminal, and the chat asking before an edit](docs/images/desktop.jpg)
 
 The same agent in a workspace: file tree, editor tabs, search, git changes and a terminal around the chat. Pick many chats, files or changes at once, and undo a delete. [More about it](docs/desktop-app.md).
 

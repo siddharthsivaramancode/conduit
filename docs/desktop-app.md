@@ -1,10 +1,10 @@
 # Desktop app
 
-`conduit app` opens Conduit in its own window. It is the same agent as the terminal app, in a workspace with a file tree, editor tabs, search, git changes and a terminal. Several chats can run at once, each on its own model.
+`conduit app` opens Conduit in its own window. It is the same agent as the terminal app, in a workspace with a map of your project, a file tree, editor tabs, search, git changes and a terminal. Several chats can run at once, each on its own model.
 
 ## Find your way
 
-The strip on the left opens Chats, Files, Search and Changes. **Chat**, **Both** and **Code** at the top choose what fills the window. Drag the lines between panels to resize them; Conduit remembers the sizes.
+The tabs on the left open Chats, Memory, Files, Find and Git. The middle holds the [Mind](team.md) and your open files, with the terminal below. Chat and Team are on the right. Three buttons at the top hide or show the side panel, the terminal and the chat. Drag the lines between panels to resize them; Conduit remembers the sizes.
 
 | Keys | What it does |
 | --- | --- |
@@ -14,7 +14,8 @@ The strip on the left opens Chats, Files, Search and Changes. **Chat**, **Both**
 | Ctrl+Shift+E, Ctrl+Shift+G | files, changes |
 | Ctrl+S, Ctrl+W, Ctrl+F | save, close the tab, find in the file |
 | Ctrl+` | terminal |
-| Ctrl+B | hide or show the side panel |
+| Ctrl+B, Ctrl+J | hide or show the side panel, the chat |
+| Ctrl+Shift+B | the Mind and your memory |
 | Ctrl+K, Shift+Tab | models, mode |
 
 When Conduit edits a file you have open, the tab updates. If you have unsaved changes there, they stay, and you choose which version to keep.

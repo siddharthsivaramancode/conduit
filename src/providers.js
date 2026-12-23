@@ -38,9 +38,10 @@ export const PROVIDERS = [
     id: 'nvidia', name: 'NVIDIA NIM', baseURL: 'https://integrate.api.nvidia.com/v1',
     keyEnv: 'NVIDIA_API_KEY', signup: 'https://build.nvidia.com',
     free: 'Free, about 40 requests a minute, no token cap',
-    models: ['qwen/qwen4-35b-a3b', 'nvidia/nemotron-3.5-lightning-30b-a3b', 'nvidia/nemotron-3.5-super-vl-120b-a12b', 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning', 'poolside/laguna-xs-2.1', 'thinkingmachines/inkling-2-mini', 'thinkingmachines/inkling-2-small'],
+    models: ['nvidia/nemotron-3.5-lightning-30b-a3b', 'poolside/laguna-xs-2.1', 'nvidia/nemotron-3-ultra-550b-a55b', 'nvidia/nemotron-3.5-super-vl-120b-a12b', 'thinkingmachines/inkling-2-small', 'thinkingmachines/inkling-2-mini', 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning', 'qwen/qwen4-35b-a3b'],
     onlyChat: chatOnly(),
     publicList: true,
+    probe: true, // no daily cap, so every model can be tried to see which ones answer
   },
   {
     id: 'openrouter', name: 'OpenRouter', baseURL: 'https://openrouter.ai/api/v1',

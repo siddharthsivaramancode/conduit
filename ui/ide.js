@@ -37,12 +37,16 @@
     return p;
   }
 
-  function createIde({ $, h, esc, api, toast, ICON, state, addToPrompt, onLayout }) {
+  function createIde({ $, h, esc, api, toast, ICON, state, addToPrompt, onLayout, trace, onRecall }) {
     const app = $('#app');
-    const tabs = []; let active = null, seq = 0;
+    // The mind is the first tab. It can't be closed, so the project is always one click away.
+    const mind = { id: 0, kind: 'mind', path: '', el: $('#map'), dirty: false, focus() {}, load() {}, async save() { return true; } };
+    const tabs = [mind]; let active = mind, seq = 0;
     let git = { repo: false, files: [], branch: '' };
     const saved = (() => { try { return JSON.parse(localStorage.getItem('conduit.layout') || '{}'); } catch { return {}; } })();
-    const lay = { side: 'chats', sideOpen: true, view: 'chat', sideW: 260, chatW: 440, termH: 220, term: false, ...saved, view: 'chat' };
+    const lay = { side: 'chats', sideOpen: true, view: 'split', sideW: 288, chatW: 450, termH: 220, term: false, talk: 'chat', ...saved };
+    if (!['chat', 'split', 'code'].includes(lay.view)) lay.view = 'split';
+    lay.sideW = Math.max(270, lay.sideW);
     const store = () => { try { localStorage.setItem('conduit.layout', JSON.stringify(lay)); } catch {} };
     const narrow = () => innerWidth <= 980;
     const base = (p) => String(p).split('/').pop();
@@ -72,6 +76,7 @@
       const m = $('#menu'); m.replaceChildren();
       for (const it of items.filter(Boolean)) {
         if (it === '-') { m.append(h('hr')); continue; }
+        if (it.title) { const p = h('p'); p.textContent = it.title; m.append(p); continue; }
         const b = h('button', it.danger ? 'danger' : '', `<span>${esc(it.label)}</span>${it.key ? `<kbd>${esc(it.key)}</kbd>` : ''}`); b.type = 'button';
         b.setAttribute('role', 'menuitem');
         b.onclick = () => { closeMenu(); it.run(); };
@@ -107,27 +112,27 @@
 
     // ---------- layout ----------
     function applyLayout() {
-      let view = tabs.length || lay.view === 'code' || lay.view === 'brain' ? lay.view : 'chat';
+      let view = lay.view;
       if (view === 'split' && innerWidth <= 760) view = 'chat'; // no room for both
       app.dataset.view = view;
       app.classList.toggle('no-side', !lay.sideOpen);
       app.style.setProperty('--side-w', lay.sideW + 'px');
       app.style.setProperty('--chat-w', lay.chatW + 'px');
       app.style.setProperty('--term-h', lay.termH + 'px');
-      $('#termbox').hidden = !lay.term;
+      $('#termbox').hidden = !lay.term; app.dataset.talk = lay.talk;
+      document.querySelectorAll('#talk [data-talk]').forEach((b) => { const on = b.dataset.talk === lay.talk; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
       document.querySelectorAll('#side [data-panel]').forEach((p) => { p.hidden = p.dataset.panel !== lay.side; });
       const sideShown = narrow() ? app.classList.contains('side-open') : lay.sideOpen;
       document.querySelectorAll('#rail [data-side]').forEach((b) => { const on = sideShown && b.dataset.side === lay.side; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
-      $('#rail-term').classList.toggle('on', lay.term); $('#rail-term').setAttribute('aria-pressed', lay.term);
-      document.querySelectorAll('#views [data-view]').forEach((b) => { b.classList.toggle('on', b.dataset.view === view); b.setAttribute('aria-pressed', b.dataset.view === view); });
-      $('#ed-empty').hidden = tabs.length > 0;
+      for (const [id, on] of [['#rail-term', lay.term && view !== 'chat'], ['#t-side', sideShown], ['#t-chat', view !== 'code']]) { $(id).classList.toggle('on', on); $(id).setAttribute('aria-pressed', on); }
       store(); onLayout?.(view);
     }
-    function setView(v) { if (lay.side === 'brain' && v !== 'brain') lay.side = 'chats'; lay.view = v; applyLayout(); if (v === 'chat') $('#input').focus(); else active?.focus?.(); }
+    function setView(v) { lay.view = v; applyLayout(); if (v === 'chat') $('#input').focus(); else active?.focus?.(); }
+    /** Switch the right side between the chat and the team, and make sure it can be seen. */
+    function talk(name) { lay.talk = name; if (app.dataset.view === 'code') lay.view = innerWidth <= 760 ? 'chat' : 'split'; applyLayout(); }
     /** Open a side panel. The button of the open panel closes it. */
     function side(name, toggle) {
       const shown = narrow() ? app.classList.contains('side-open') : lay.sideOpen;
-      if (name === 'brain') { if (lay.view !== 'brain') { lay.before = lay.view; lay.view = 'brain'; toggle = false; } } else if (lay.view === 'brain') lay.view = lay.before || 'chat';
       if (toggle && shown && lay.side === name) { lay.sideOpen = false; app.classList.remove('side-open'); return applyLayout(); }
       lay.side = name; lay.sideOpen = true; if (narrow()) app.classList.add('side-open');
       applyLayout();
@@ -139,7 +144,7 @@
       if (narrow()) app.classList.toggle('side-open'); else lay.sideOpen = !lay.sideOpen;
       applyLayout();
     }
-    function terminal(show = !lay.term) { lay.term = show; applyLayout(); if (show) $('#term-in').focus(); }
+    function terminal(show = !(lay.term && app.dataset.view !== 'chat')) { lay.term = show; if (show && app.dataset.view === 'chat') lay.view = innerWidth <= 760 ? 'code' : 'split'; applyLayout(); if (show) $('#term-in').focus(); }
 
     function dragger(el, get, set, dir) {
       const clamp = (n) => set(Math.round(n));
@@ -161,6 +166,7 @@
     function renderTabs() {
       const bar = $('#tabs-bar'); bar.replaceChildren();
       for (const t of tabs) {
+        if (t === mind) { const m = h('div', 'tab mind-tab' + (t === active ? ' on' : '')), b = h('button', 'tab-open', '<svg viewBox="0 0 20 20"><circle cx="5" cy="6" r="2"/><circle cx="14.5" cy="5" r="2"/><circle cx="11" cy="14.5" r="2.4"/><path d="M7 6l5.5-.7M6 7.8l3.8 4.8M14 7l-2 5"/></svg><span>Mind</span>'); b.type = 'button'; b.title = 'The map of this project'; b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', t === active); b.onclick = () => show(t); m.append(b); bar.append(m); continue; }
         const el = h('div', 'tab' + (t === active ? ' on' : '') + (t.dirty ? ' dirty' : ''));
         const b = h('button', 'tab-open'); b.type = 'button'; b.title = t.path; b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', t === active);
         b.innerHTML = `${t.kind === 'diff' ? '<span class="tab-kind">diff</span>' : ''}<span>${esc(base(t.path))}</span>`;
@@ -170,7 +176,7 @@
         el.onauxclick = (e) => { if (e.button === 1) { e.preventDefault(); close(t); } };
         el.oncontextmenu = (e) => menu(e, [
           { label: 'Close', run: () => close(t) },
-          { label: 'Close others', run: () => closeMany(tabs.filter((k) => k !== t)) },
+          { label: 'Close others', run: () => closeMany(tabs.filter((k) => k !== t && k !== mind)) },
           { label: 'Close all', run: () => closeMany(tabs.slice()) }, '-',
           { label: 'Copy path', run: () => copy(t.path) },
         ]);
@@ -182,7 +188,7 @@
       if (active && active !== t) active.top = active.el.querySelector('.ed-scroll, .difftext')?.scrollTop || 0;
       const changed = active !== t; active = t;
       for (const k of tabs) k.el.hidden = k !== t;
-      if (lay.view === 'chat' || lay.view === 'brain') lay.view = narrow() ? 'code' : 'split';
+      if (app.dataset.view === 'chat') lay.view = innerWidth <= 760 ? 'code' : 'split';
       if (narrow()) app.classList.remove('side-open');
       renderTabs(); applyLayout();
       for (const r of $('#tree').children) r.classList.toggle('on', r.dataset.path === t.path);
@@ -190,6 +196,7 @@
       status();
     }
     async function close(t) {
+      if (t === mind) return true;
       if (t.dirty) {
         show(t);
         const a = await ask({ title: `Save ${base(t.path)}?`, text: 'Your changes are lost if you close it without saving.', buttons: [{ label: 'Cancel', value: null }, { label: "Don't save", value: 'drop' }, { label: 'Save', value: 'save', kind: 'primary' }] });
@@ -198,7 +205,6 @@
       const i = tabs.indexOf(t); if (i < 0) return true;
       tabs.splice(i, 1); t.el.remove();
       if (active === t) { active = null; if (tabs.length) show(tabs[Math.min(i, tabs.length - 1)]); }
-      if (!tabs.length && lay.view !== 'chat') lay.view = 'chat';
       renderTabs(); applyLayout(); status();
       return true;
     }
@@ -230,6 +236,7 @@
       if (f.binary) { el.append(h('div', 'mp-empty', `This is not a text file (${Number(f.size).toLocaleString()} bytes), so it can't be shown here.`)); return t; }
       el.innerHTML = `
         <div class="ed-bar"><span class="ed-path"></span><span class="ed-note"></span><span class="grow"></span>
+          <button class="mini" type="button" data-trace title="Chats and files connected to this one" hidden></button>
           <button class="mini" type="button" data-ask title="Add this file, or the lines you selected, to your message">Ask about this</button>
           <button class="mini" type="button" data-save title="Ctrl S">Save</button></div>
         <div class="ed-find" hidden><input placeholder="Find in this file" spellcheck="false" aria-label="Find in this file"><span></span><button class="mini" type="button" data-prev>Previous</button><button class="mini" type="button" data-next>Next</button><button class="icon-btn" type="button" data-x aria-label="Close find">${I.x}</button></div>
@@ -319,9 +326,19 @@
         }
         if (e.key !== 'Tab') tabMoves = false;
       });
+      const tr = $('[data-trace]', el);
+      /** The memory of this one file: who worked on it, and what it is connected to. */
+      t.trace = () => { const x = trace?.(t.path), n = x ? x.chats.length + x.uses.length + x.used.length : 0; tr.hidden = !n; tr.textContent = x?.chats.length ? `${x.chats.length} chat${x.chats.length === 1 ? '' : 's'}` : `${n} linked`; tr.onclick = (e) => traceMenu(e, x); };
+      t.trace();
       $('[data-save]', el).onclick = () => t.save(); $('[data-ask]', el).onclick = t.ask;
       t.setPath(rp); t.load(f);
       return t;
+    }
+
+    function traceMenu(e, x) {
+      const files_ = (list) => list.slice(0, 8).map((p) => ({ label: p, run: () => openFile(p) }));
+      const part = (title, list) => (list.length ? [{ title }, ...list] : []);
+      menu(e, [...part('Chats about this file', x.chats.slice(0, 8).map((c) => ({ label: c.title, run: () => onRecall(c.id) }))), ...part('It uses', files_(x.uses)), ...part('Used by', files_(x.used))]);
     }
 
     // ---------- diffs ----------
@@ -542,6 +559,7 @@
         if (lay.side === 'files' || dirs.size) loadTree();
         loadGit();
         for (const t of tabs.slice()) {
+          if (t === mind) continue;
           if (t.kind === 'diff') { t.load(); continue; }
           let f; try { f = await api(`/api/file?path=${encodeURIComponent(t.path)}`); } catch { if (!t.dirty) close(t); else t.stale?.(); continue; }
           if (f.rev === t.rev || f.binary) continue;
@@ -564,20 +582,23 @@
       const hit = (fn) => { e.preventDefault(); fn(); return true; };
       if (e.shiftKey && k === 'f') return hit(() => side('search'));
       if (e.shiftKey && k === 'e') return hit(() => side('files'));
-      if (e.shiftKey && k === 'b') return hit(() => side('brain'));
+      if (e.shiftKey && k === 'b') return hit(() => { side('brain'); show(mind); });
       if (e.shiftKey && k === 'g') return hit(() => side('changes'));
       if (e.key === '`' || e.code === 'Backquote') return hit(() => terminal());
       if (e.shiftKey) return false;
       if (k === 'b') return hit(toggleSide);
+      if (k === 'j') return hit(() => setView(app.dataset.view === 'code' ? 'split' : 'code'));
       if (k === 's') return hit(() => { if (active?.dirty) active.save(); });
-      if (k === 'w' && active && app.dataset.view !== 'chat') return hit(() => close(active));
+      if (k === 'w' && active !== mind && app.dataset.view !== 'chat') return hit(() => close(active));
       if (k === 'f' && active?.find && app.dataset.view !== 'chat' && !e.target.closest('.main')) return hit(() => active.find());
       return false;
     }
-    document.querySelectorAll('#rail [data-side]').forEach((b) => { b.onclick = () => side(b.dataset.side, true); });
+    document.querySelectorAll('#rail [data-side]').forEach((b) => { b.onclick = () => side(b.dataset.side); });
     $('#rail-term').onclick = () => terminal();
-    document.querySelectorAll('#views [data-view]').forEach((b) => { b.onclick = () => setView(b.dataset.view); });
-    dragger($('#drag-side'), () => lay.sideW, (n) => { lay.sideW = between(n, 190, 520); }, 'x');
+    $('#t-side').onclick = toggleSide;
+    $('#t-chat').onclick = () => setView(app.dataset.view === 'code' ? (innerWidth <= 760 ? 'chat' : 'split') : 'code');
+    document.querySelectorAll('#talk [data-talk]').forEach((b) => { b.onclick = () => talk(b.dataset.talk); });
+    dragger($('#drag-side'), () => lay.sideW, (n) => { lay.sideW = between(n, 270, 520); }, 'x');
     dragger($('#drag-chat'), () => lay.chatW, (n) => { lay.chatW = between(n, 320, Math.max(320, innerWidth - 620)); }, 'x-');
     dragger($('#drag-term'), () => lay.termH, (n) => { lay.termH = between(n, 110, Math.max(110, innerHeight - 260)); }, 'y');
     $('#file-new').onclick = () => makeName(false); $('#folder-new').onclick = () => makeName(true);
@@ -611,9 +632,9 @@
     addEventListener('resize', applyLayout);
     addEventListener('focus', () => refresh());
     addEventListener('beforeunload', (e) => { if (tabs.some((t) => t.dirty)) { e.preventDefault(); e.returnValue = ''; } });
-    setRunning(false); applyLayout();
+    setRunning(false); renderTabs(); applyLayout();
 
-    return { openFile, openDiff, side, toggleSide, terminal, setView, newFile: () => makeName(false), refresh, reset, closeAll, onEvent, keys, ask, menu, selBar, undoable, get view() { return app.dataset.view; } };
+    return { talk, showMind: () => show(mind), get mindOpen() { return active === mind && app.dataset.view !== 'chat'; }, get current() { return active.kind === 'file' ? active.path : ''; }, retrace() { for (const t of tabs) t.trace?.(); }, openFile, openDiff, side, toggleSide, terminal, setView, newFile: () => makeName(false), refresh, reset, closeAll, onEvent, keys, ask, menu, selBar, undoable, get view() { return app.dataset.view; } };
   }
 
   window.createIde = createIde;

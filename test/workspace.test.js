@@ -98,3 +98,20 @@ test('terminal: one command at a time, and stop ends it', async () => {
   for (let i = 0; i < 50; i++) { try { await call('/api/term/run', { command: 'echo hi' }); return; } catch { await new Promise((r) => setTimeout(r, 100)); } }
   assert.fail('the command did not stop');
 });
+
+test('the map lists real project files and how they are connected', async () => {
+  const { projectMap } = await import('../src/search.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'conduit-map-'));
+  const put = (f, s) => { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), s); };
+  put('src/a.js', "import { b } from './lib/b.js';\nimport fs from 'node:fs';"); put('src/lib/b.js', 'export const b = 1;'); put('index.html', '<script src="src/a.js"></script>');
+  put('.cache-tool/junk.js', 'x'); put('node_modules/p/i.js', 'x'); put('.env', "from './src/a.js'");
+  const m = projectMap(dir);
+  assert.ok(!m.files.some((f) => /junk|node_modules/.test(f)));
+  assert.deepEqual(m.links.sort(), [['index.html', 'src/a.js'], ['src/a.js', 'src/lib/b.js']]);
+  assert.deepEqual(projectMap(dir, ['src/a.js', 'gone.js', '../outside.js', '']).files, ['src/a.js']);
+});
+
+test('the landing page draws with the same map code as the app', () => {
+  const at = (f) => fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  assert.equal(at('site/graph.js'), at('ui/graph.js'), 'run node scripts/site.mjs');
+});
