@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Conduit, one workspace for Claude and free coding agents</title>
-<meta name="description" content="Open-source workspace where Claude Code and free AI models work on the same project. See every chat, every file and every agent at once.">
+<title>Conduit, a second brain for your coding agents</title>
+<meta name="description" content="Conduit maps your project, remembers every chat about every file, and lets Claude Code and free models work on it together. Open source.">
 <meta name="theme-color" content="#0a0a0a">
-<meta property="og:title" content="Conduit, one workspace for Claude and free coding agents">
-<meta property="og:description" content="See every chat, every file and every agent on one board. Open source.">
+<meta property="og:title" content="Conduit, a second brain for your coding agents">
+<meta property="og:description" content="A map of your project, a memory of every chat, and Claude working beside free models. Open source.">
 <meta property="og:type" content="website">
 <meta property="og:image" content="https://siddharthsivaramancode.github.io/conduit/img/share.jpg">
 <meta name="twitter:card" content="summary_large_image">
@@ -20,7 +20,7 @@
 <header class="nav">
   <a class="logo" href="#main"><img src="icon.svg" alt="" width="26" height="26">Conduit</a>
   <nav aria-label="Main">
-    <a href="#board">Team</a><a href="#control">Control</a><a href="#app">Desktop app</a><a href="#models">Free models</a>
+    <a href="#app">The app</a><a href="#relay">Fallback</a><a href="#control">Control</a><a href="#models">Free models</a>
     <a href="https://github.com/siddharthsivaramancode/conduit">GitHub</a>
   </nav>
   <a class="btn small" href="#start">Install</a>
@@ -29,23 +29,16 @@
 <main id="main">
   <svg id="pipes" aria-hidden="true"></svg>
 
-  <section class="hero wrap">
-    <h1>Put Claude and free models to work on one project</h1>
-    <div class="lead">
-      <p>Conduit wires every chat to the files it touched, shows each agent moving through your code, and gives them all one board to share what they find.</p>
+  <section class="hero" id="mind">
+    <canvas id="hero-map" role="img" aria-label="A map of Conduit's own source code. Folders are regions, files are dots, and chats are wired to the files they touched."></canvas>
+    <div id="b-cursors" aria-hidden="true"></div>
+    <div class="wrap pitch">
+      <h1>A second brain for your coding agents</h1>
+      <p class="sub">Conduit maps your project, remembers every chat about every file, and lets Claude Code and free models work on it together.</p>
       <p class="acts"><a class="btn" href="#start">Install Conduit</a><a class="btn line" href="https://github.com/siddharthsivaramancode/conduit">View the source</a></p>
+      <div class="found"><h2>Shared board</h2><div id="b-notes" aria-live="polite"></div></div>
     </div>
-
-    <div class="board" id="board">
-      <div class="b-map" id="b-map">
-        <svg id="b-wires" aria-hidden="true"></svg>
-        <ul class="b-chats" id="b-chats" aria-label="Earlier chats"></ul>
-        <div class="b-chips" id="b-chips"></div>
-        <div id="b-cursors" aria-hidden="true"></div>
-      </div>
-      <div class="b-team"><h2>Shared board</h2><div id="b-notes" aria-live="polite"></div></div>
-    </div>
-    <p class="fine">Click a file to send an agent there. This is a scripted demo of the Brain view in the app.</p>
+    <p class="fine cap">This is Conduit's own code, drawn by the app's own map. The chats and agents are a demo. Click a file to send one there.</p>
   </section>
 
   <section class="wrap relay" id="relay">
@@ -80,22 +73,22 @@
   </section>
 
   <section class="wrap seg" id="app" data-wire="#6AA5FF" data-side="l">
-    <h2>A whole workspace when you want one</h2>
-    <p>Run <code>conduit app</code> for the Brain, a file tree, editor tabs, search, git changes and a terminal. Give one job to several agents and compare what they say.</p>
+    <h2>Mind, code, terminal and agents on one screen</h2>
+    <p>Run <code>conduit app</code>. Open a file from the map and it lists every chat that worked on it. Give one job to several agents and watch them move through your code.</p>
     <div class="shots">
       <div class="shot-tabs" role="tablist" aria-label="Pictures of the desktop app">
-        <button type="button" role="tab" id="t0" aria-controls="shot" aria-selected="true" data-src="img/app-brain.webp" data-alt="The Brain: chats wired to files, two agent cursors, and the shared board on the right">Work as a team</button>
-        <button type="button" role="tab" id="t1" aria-controls="shot" aria-selected="false" tabindex="-1" data-src="img/app-edit.webp" data-alt="A file open in the editor, with the chat beside it asking to allow an edit">Review an edit</button>
-        <button type="button" role="tab" id="t2" aria-controls="shot" aria-selected="false" tabindex="-1" data-src="img/app-select.webp" data-alt="Five chats ticked in the side panel above a Delete 5 button">Clear out old chats</button>
-        <button type="button" role="tab" id="t3" aria-controls="shot" aria-selected="false" tabindex="-1" data-src="img/app-search.webp" data-alt="Search results on the left and a terminal along the bottom">Search and run</button>
+        <button type="button" role="tab" id="t0" aria-controls="shot" aria-selected="true" data-src="img/app-mind.webp" data-alt="The map with agents reading files, next to the list of jobs and the shared board">Send a team</button>
+        <button type="button" role="tab" id="t1" aria-controls="shot" aria-selected="false" tabindex="-1" data-src="img/app-edit.webp" data-alt="A file open above the terminal, with the chat beside it asking to allow an edit">Review an edit</button>
+        <button type="button" role="tab" id="t2" aria-controls="shot" aria-selected="false" tabindex="-1" data-src="img/app-memory.webp" data-alt="One old chat picked, with the files it touched lit up on the map">Look back</button>
+        <button type="button" role="tab" id="t3" aria-controls="shot" aria-selected="false" tabindex="-1" data-src="img/app-select.webp" data-alt="Five chats ticked in the side panel above a Delete 5 button">Clear out chats</button>
       </div>
-      <div class="shot" id="shot" role="tabpanel" aria-labelledby="t0"><img id="shot-img" src="img/app-brain.webp" width="2400" height="1520" loading="lazy" alt="The Brain: chats wired to files, two agent cursors, and the shared board on the right"></div>
+      <div class="shot" id="shot" role="tabpanel" aria-labelledby="t0"><img id="shot-img" src="img/app-mind.webp" width="2560" height="1600" loading="lazy" alt="The map with agents reading files, next to the list of jobs and the shared board"></div>
     </div>
   </section>
 
   <section class="wrap seg" id="models" data-wire="#8CC63F" data-side="r">
-    <h2>Free models, in the order you choose</h2>
-    <p>Paste a free key for any of these. If you already have OpenCode, its free models work with no key at all.</p>
+    <h2>Free models that really answer</h2>
+    <p>A provider can list a model that never replies. When we tried all 16 chat models on NVIDIA's free list, 6 answered within 15 seconds. Conduit tries them for you, puts the working ones first and skips the rest.</p>
     <table class="models">
       <thead><tr><th scope="col">Provider</th><th scope="col">What is free</th></tr></thead>
       <tbody>
@@ -110,14 +103,14 @@
         <tr style="--w:#D0D0D0"><th scope="row"><a href="https://ollama.com">Ollama</a> and <a href="https://lmstudio.ai">LM Studio</a></th><td>Models on your own computer</td></tr>
       </tbody>
     </table>
-    <p class="fine">Checked in December 2026. Free tiers change often.</p>
+    <p class="fine">Checked on December 22, 2026, from one account. Free tiers change often. If you have OpenCode, its free models work with no key at all.</p>
   </section>
 
   <section class="wrap seg" id="claude" data-wire="#A493FF" data-side="l">
     <div class="split">
       <div>
         <h2>Bring the Claude Code you already use</h2>
-        <ul class="facts"><li><b>From the app</b> Give Claude a job beside the free models. It runs on your own Claude plan.</li><li><b>From your terminal</b> Keep using Claude as you do now. Its chats and steps show up in the Brain once you connect it.</li><li><b>From Claude itself</b> Add this link and Claude can read the board, post on it, and hand bulk reading to a free model.</li></ul>
+        <ul class="facts"><li><b>From the app</b> Give Claude a job beside the free models. It runs on your own Claude plan.</li><li><b>From your terminal</b> Keep using Claude as you do now. Its chats and steps show up on the map once you connect it.</li><li><b>From Claude itself</b> Add this link and Claude can read the board, post on it, and hand bulk reading to a free model.</li></ul>
       </div>
       <div class="cmd"><pre><code>claude mcp add --scope user conduit -- conduit mcp</code></pre><button type="button" data-copy>Copy</button></div>
     </div>
@@ -149,6 +142,8 @@ npm link</code></pre><button type="button" data-copy>Copy</button></div>
   <p>Conduit is an independent open-source project. It is not connected to Anthropic, OpenCode or any provider named here.</p>
   <p><a href="https://github.com/siddharthsivaramancode/conduit">GitHub</a> <a href="https://github.com/siddharthsivaramancode/conduit/issues">Report a problem</a> <a href="https://github.com/siddharthsivaramancode/conduit/blob/main/LICENSE">MIT license</a></p>
 </footer>
+<script src="graph.js"></script>
+<script src="map.js"></script>
 <script src="site.js"></script>
 </body>
 </html>

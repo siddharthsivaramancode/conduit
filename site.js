@@ -6,7 +6,7 @@
 
   // ---------- the demo ----------
   const MODELS = [
-    { name: 'NVIDIA NIM', model: 'qwen4-35b-a3b', wire: '#8CC63F' },
+    { name: 'NVIDIA NIM', model: 'nemotron-3.5-lightning-30b-a3b', wire: '#8CC63F' },
     { name: 'Groq', model: 'gpt-oss-120b', wire: '#FF8552' },
     { name: 'Google Gemini', model: 'gemini-3-flash-preview', wire: '#6AA5FF' },
     { name: 'OpenRouter', model: 'free', wire: '#A493FF' },
@@ -69,67 +69,57 @@
   }
   $('#again').onclick = run;
 
-  // ---------- the board in the hero ----------
+  // ---------- the map in the hero: graph.js is the same file the app uses ----------
   const TEAM = [
-    { name: 'Claude Code', wire: '#EFE6D5', path: ['src/checkout.js', 'src/products.js', 'src/session.js', 'test/checkout.test.js'] },
-    { name: 'gpt-oss-120b', wire: '#FF8552', path: ['cart.js', 'test/cart.test.js', 'src/lib/money.js', 'pages/order.html'] },
-    { name: 'qwen4-35b', wire: '#8CC63F', path: ['src/search.js', 'src/lib/api.js', 'pages/home.html', 'src/products.js'] },
+    { name: 'Claude Code', wire: '#EFE6D5', path: ['src/mcp.js', 'src/team.js', 'src/safe.js', 'src/tools.js', 'src/trash.js'] },
+    { name: 'gpt-oss', wire: '#FF8552', path: ['src/search-worker.js', 'src/search.js', 'src/brain.js', 'ui/graph.js', 'package.json'] },
+    { name: 'nemotron-3.5', wire: '#8CC63F', path: ['src/llm.js', 'src/health.js', 'src/providers.js', 'src/tui/app.js', 'src/server.js'] },
   ];
-  const CHIPS = [['src', ['checkout.js', 'products.js', 'search.js', 'session.js']], ['pages', ['home.html', 'order.html']], ['', ['cart.js']], ['src/lib', ['api.js', 'money.js']], ['test', ['cart.test.js', 'checkout.test.js']]];
+  const chat = (title, wire, files, claude) => ({ id: title, title, wire, source: claude ? 'claude' : 'conduit', updated: Date.now(), files: files.map((path, i) => ({ path, kind: i ? 'read' : 'edit' })) });
   const CHATS = [
-    ['Fix the cart total', '#8CC63F', ['cart.js', 'src/checkout.js', 'test/cart.test.js']], ['Search that forgives typos', '#EFE6D5', ['src/search.js', 'src/products.js', 'src/lib/api.js']],
-    ['Add a discount code', '#FF8552', ['src/checkout.js', 'test/checkout.test.js', 'src/lib/money.js']], ['Sign-in keeps expiring', '#EFE6D5', ['src/session.js', 'src/lib/api.js']],
-    ['New order page', '#6AA5FF', ['pages/order.html', 'pages/home.html']], ['Sort products by price', '#A493FF', ['src/products.js', 'src/lib/money.js']],
+    chat('Skip models that never answer', '#8CC63F', ['src/health.js', 'src/llm.js', 'src/agent.js', 'test/health.test.js']), chat('Draw the map', '#EFE6D5', ['ui/graph.js', 'ui/brain.js', 'ui/app.css'], true),
+    chat('Let Claude use the board', '#EFE6D5', ['src/mcp.js', 'src/team.js', 'docs/claude-code.md'], true), chat('Stop risky commands', '#FF8552', ['src/safe.js', 'src/tools.js', 'test/security.test.js']),
+    chat('Terminal home screen', '#6AA5FF', ['src/tui/app.js', 'src/tui/brand.js']), chat('Search in its own thread', '#A493FF', ['src/search-worker.js', 'src/search.js']),
   ];
-  const FOUND = {
-    'src/checkout.js': 'Checkout trusts the price sent by the page. It should look it up.', 'src/products.js': 'Two products share one id, so the wrong one can open.', 'src/search.js': 'Search loads every product on each key press.',
-    'src/session.js': 'Sign-in ends after 10 minutes because the timer never resets.', 'pages/home.html': 'The main picture has no description for screen readers.', 'pages/order.html': 'The order button can be pressed twice.',
-    'cart.js': 'The total ignores quantity. I have a one-line fix.', 'src/lib/api.js': 'Failed requests are never tried again.', 'src/lib/money.js': 'Rounding happens too early and loses a cent.',
-    'test/cart.test.js': 'No test covers two of the same item.', 'test/checkout.test.js': 'These tests never use a discount code.',
+  // What the agents say is true of these files.
+  const FACT = {
+    'src/mcp.js': 'This is how Claude Code reads the board and posts on it.', 'src/team.js': 'Every project has one board, and every agent reads it first.', 'src/safe.js': 'Files that may hold keys and passwords are kept from the models.',
+    'src/tools.js': 'Each edit is shown as a diff before it is written.', 'src/trash.js': 'Deleted files go to a trash folder, so you can take it back.', 'src/search-worker.js': 'Search runs in its own thread, so a slow one can be stopped.',
+    'src/search.js': 'The map comes from here. It reads which files import each other.', 'src/brain.js': 'Old chats are read on your computer and sent nowhere.', 'ui/graph.js': 'You are looking at this file right now. It draws the map.',
+    'package.json': 'There are no runtime dependencies.', 'src/llm.js': 'If one model hits its limit, the next gets the whole task.', 'src/health.js': 'A model that does not answer moves to the back of the line.',
+    'src/providers.js': 'All the free providers and their addresses are listed here.', 'src/server.js': 'The app only listens on your own computer.', 'src/tui/app.js': 'The terminal version. It does the same work without a window.',
   };
-  const map = $('#b-map'), rows = new Map(), padOf = [];
-  const place = (e) => { const p = e.getBoundingClientRect(), o = map.getBoundingClientRect(); return { l: p.left - o.left, r: p.right - o.left, t: p.top - o.top, m: (p.top + p.bottom) / 2 - o.top }; };
-  CHATS.forEach(([title, wire, files], i) => { const li = document.createElement('li'); li.textContent = title; li.style.setProperty('--w', wire); li.onpointerenter = () => light(i); li.onpointerleave = () => light(-1); padOf.push(li); $('#b-chats').append(li); });
-  for (const [dir, files] of CHIPS) {
-    const c = el('b-chip', `<h3>${dir || 'Top folder'}</h3>`);
-    for (const f of files) { const p = (dir ? dir + '/' : '') + f, b = document.createElement('button'); b.type = 'button'; b.textContent = f; b.setAttribute('aria-label', `Send an agent to ${p}`); b.onclick = () => send(p); rows.set(p, b); c.append(b); }
-    $('#b-chips').append(c);
+  const hero = $('.hero'), pitch = $('.pitch'), cursors = $('#b-cursors');
+  const wide = () => innerWidth > 1080;
+  const map = createGraph({
+    box: hero, canvas: $('#hero-map'), page: true, onFile: send, onChat() {}, onMenu() {},
+    pad: () => { const o = hero.getBoundingClientRect(), h = $('h1').getBoundingClientRect(), a = $('.found').getBoundingClientRect(); return wide() ? { l: h.right - o.left + 70, r: 90, t: 50, b: 70 } : { l: innerWidth > 760 ? 90 : 52, r: 34, t: $('.acts').getBoundingClientRect().bottom - o.top + 44, b: o.bottom - a.top }; },
+    onMove(now) { cursors.classList.toggle('now', !!now); TEAM.forEach(glide); clearTimeout(settle); settle = setTimeout(() => cursors.classList.remove('now'), 120); },
+  });
+  let settle = 0, running = false;
+  TEAM.forEach((a, i) => { a.i = i; a.n = 0; a.at = ''; a.el = el('b-cur', '<svg viewBox="0 0 16 18"><path d="M1.5 1.5 14 9.2 8.3 10.6 5.4 16z"/></svg><span></span>'); a.el.lastChild.textContent = a.name; a.el.style.setProperty('--w', a.wire); cursors.append(a.el); });
+  function glide(a) { const s = a.at && map.spot(a.at); a.el.hidden = !s; if (s) a.el.style.transform = `translate(${Math.min(s.x + 7, hero.clientWidth - a.el.offsetWidth - 8)}px, ${s.y + 5}px)`; }
+  function visit(a, file) { const from = a.at; a.at = file; glide(a); map.fire(file, from, a.wire, false); }
+  function note(a, file) {
+    let text = FACT[file];
+    if (!text) { const t = map.trace(file), n = t.used.length, m = t.uses.length; text = n ? `${n} other file${n === 1 ? ' uses' : 's use'} this one.` : m ? `It uses ${m} other file${m === 1 ? '' : 's'}.` : 'Nothing else is connected to this file.'; }
+    const d = el('b-note', '<b></b><p><code></code> <span></span></p>'), list = $('#b-notes'); $('b', d).textContent = a.name; $('code', d).textContent = file; $('span', d).textContent = text;
+    d.style.setProperty('--w', a.wire); list.prepend(d); while (list.children.length > 2) list.lastChild.remove();
   }
-  function light(i) {
-    map.classList.toggle('focus', i >= 0); [...$('#b-wires').children].forEach((g) => g.classList.toggle('on', +g.dataset.i === i));
-    padOf.forEach((p, k) => p.classList.toggle('on', k === i)); for (const [f, b] of rows) b.classList.toggle('hit', i >= 0 && CHATS[i][2].includes(f));
-  }
-  function wireUp() {
-    const shown = padOf[0].offsetParent; $('#b-wires').innerHTML = !shown ? '' : CHATS.map(([, wire, files], i) => {
-      const p = place(padOf[i]); let d = '';
-      for (const f of files) { const t = place(rows.get(f)), x = t.l + 1, g = x - 15 - i * 4, r = Math.min(8, Math.abs(t.m - p.m) / 2), s = Math.sign(t.m - p.m); d += r < 1 ? `M${p.r} ${p.m}H${x}` : `M${p.r} ${p.m}H${g - r}Q${g} ${p.m} ${g} ${p.m + s * r}V${t.m - s * r}Q${g} ${t.m} ${g + r} ${t.m}H${x}`; }
-      return `<g data-i="${i}" style="--w:${wire}"><path class="p" d="${d}"/><path class="b" d="${d}"/></g>`;
-    }).join('');
-    for (const a of TEAM) glide(a);
-  }
-  TEAM.forEach((a, i) => { a.at = a.path[0]; a.i = i; a.n = 0; a.el = el('b-cur', '<svg viewBox="0 0 16 18"><path d="M1.5 1.5 14 9.2 8.3 10.6 5.4 16z"/></svg><span></span>'); a.el.style.setProperty('--w', a.wire); $('#b-cursors').append(a.el); });
-  function glide(a) { const t = place(rows.get(a.at)); a.el.style.transform = `translate(${Math.max(4, Math.min(t.r - 96, map.clientWidth - a.el.offsetWidth - 4))}px, ${t.m + 3}px)`; }
-  function visit(a, file, verb = 'reading') {
-    a.at = file; a.el.lastChild.innerHTML = `${a.name}<i> ${verb}</i>`; glide(a);
-    const b = rows.get(file); b.style.setProperty('--w', a.wire); b.classList.remove('hot'); void b.offsetWidth; b.classList.add('hot');
-  }
-  function note(who, wire, text) { const n = el('b-note', `<b>${who}</b><p>${text}</p>`), box = $('#b-notes'); n.style.setProperty('--w', wire); box.prepend(n); while (box.children.length > 5) box.lastChild.remove(); }
   /** The visitor's click: the agent that has been free the longest goes there and says what it finds. */
   function send(file) {
     const a = TEAM.reduce((x, y) => ((y.sent || 0) < (x.sent || 0) ? y : x)); a.sent = performance.now(); clearTimeout(a.timer); visit(a, file);
-    a.timer = setTimeout(() => { note(a.name, a.wire, `<code>${file}</code> ${FOUND[file]}`); a.timer = setTimeout(() => step(a), 2600); }, still.matches ? 0 : 1300);
+    a.timer = setTimeout(() => { note(a, file); a.timer = setTimeout(() => step(a), 3600); }, still.matches ? 0 : 1000);
   }
   function step(a) {
     if (!running) return;
-    const file = a.path[a.n++ % a.path.length]; visit(a, file, a.n % 4 === 1 && a.i === 1 ? 'editing' : 'reading');
-    if (a.n % 2 === 0) setTimeout(() => { if (running) note(a.name, a.wire, `<code>${file}</code> ${FOUND[file]}`); }, 1100);
-    a.timer = setTimeout(() => step(a), 3100 + a.i * 450);
+    const file = a.path[a.n++ % a.path.length]; visit(a, file);
+    a.timer = setTimeout(() => { if (!running) return; note(a, file); a.timer = setTimeout(() => step(a), 6200); }, 1000);
   }
-  let running = false;
-  note('You', '#eeeeee', 'We launch Friday. Checkout matters most.');
-  if (still.matches) { TEAM.forEach((a) => visit(a, a.at)); note(TEAM[0].name, TEAM[0].wire, `<code>src/checkout.js</code> ${FOUND['src/checkout.js']}`); }
-  else { TEAM.forEach((a) => visit(a, a.at)); new IntersectionObserver(([e]) => { if (e.isIntersecting === running) return; running = e.isIntersecting; TEAM.forEach((a) => { clearTimeout(a.timer); if (running) a.timer = setTimeout(() => step(a), 500 + a.i * 900); }); }, { threshold: .1 }).observe(map); }
-  new ResizeObserver(wireUp).observe(map); document.fonts?.ready.then(wireUp);
+  map.size(); map.set({ ...window.CONDUIT_MAP, chats: CHATS });
+  TEAM.forEach((a) => { a.at = a.path[0]; glide(a); }); note(TEAM[1], 'ui/graph.js');
+  if (!still.matches) new IntersectionObserver(([e]) => { if (e.isIntersecting === running) return; running = e.isIntersecting; TEAM.forEach((a) => { clearTimeout(a.timer); if (running) a.timer = setTimeout(() => step(a), 1400 + a.i * 2400); }); }, { threshold: .1 }).observe(hero);
+  new ResizeObserver(() => map.size()).observe(hero); document.fonts?.ready.then(() => map.size());
 
   // ---------- the pipe ----------
   const svg = $('#pipes'), main = $('main'), start = $('#start'), segs = $$('.seg');
@@ -138,7 +128,7 @@
   const R = 26;
   const box = (e) => { const a = e.getBoundingClientRect(), m = main.getBoundingClientRect(); return { l: a.left - m.left, r: a.right - m.left, t: a.top - m.top, b: a.bottom - m.top }; };
   const gutter = () => {
-    const w = box($('.hero')), wide = innerWidth > 760, pad = wide ? 40 : 18;
+    const w = box($('.relay')), wide = innerWidth > 760, pad = wide ? 40 : 18;
     return { l: w.l + pad, r: wide ? w.r - pad : w.l + pad, text: w.l + (wide ? 96 : 46) };
   };
 
