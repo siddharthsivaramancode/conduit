@@ -1,5 +1,6 @@
-import { byId, baseURL, keyFor, ready } from './providers.js';
-import { healthWord, isBad, remember, stateOf } from './health.js';
+import { byId, baseURL, keyFor, ready, warmLists } from './providers.js';
+import { BUDGETS, healthWord, isBad, isBillingNotice, remember, stateOf, twinOf } from './health.js';
+export { isBillingNotice };
 
 export class ProviderError extends Error {
   constructor(provider, status, body) {
@@ -19,7 +20,7 @@ export class ProviderError extends Error {
 export function switchReason(e) {
   if (!e) return 'error';
   if (e.status === 429) return 'rate limit';
-  if (e.status === 402) return 'credit limit';
+  if (e.status === 402) return /requires usage credits/i.test(e.message) ? 'it needs paid usage credits on your Claude plan' : 'credit limit';
   if (e.status === 408) return 'timeout';
   if (e.status) return `error ${e.status}`;
   return 'unreachable';
@@ -63,15 +64,26 @@ async function* sse(res) {
  * One streamed completion from one provider.
  * Calls on.text(delta), on.think(delta) as tokens arrive; resolves to { text, toolCalls, usage }.
  */
-export async function complete({ provider, model, messages, tools, cfg, signal, on = {}, timeouts = {} }) {
+export async function complete(req) {
+  const own = Number(process.env.CONDUIT_MAX_TOKENS), id = `${req.provider}/${req.model}`;
+  if (own > 0) return once({ ...req, maxTokens: own });
+  // Pollinations sets aside the price of the longest possible answer. With a small balance, a shorter limit gets through.
+  const known = budget.get(id), sizes = [0, ...BUDGETS], from = known && Date.now() - known.at < 30 * 60_000 ? sizes.indexOf(known.size) : 0;
+  for (let i = from; ; i++) {
+    try { const out = await once({ ...req, maxTokens: sizes[i] }); if (sizes[i]) budget.set(id, { size: sizes[i], at: Date.now() }); return out; } catch (e) {
+      if (e.status !== 402 || !e.notice || i === sizes.length - 1) { budget.delete(id); throw e; }
+    }
+  }
+}
+const budget = new Map();
+
+async function once({ provider, model, messages, tools, cfg, signal, on = {}, timeouts = {}, maxTokens = 0 }) {
   const p = byId(provider);
   if (!p) throw new ProviderError(provider, 0, 'unknown provider');
   const key = keyFor(p, cfg);
   const body = { model, messages, stream: true, stream_options: { include_usage: true } };
   if (tools?.length) body.tools = tools;
-  // Optional output cap for providers with a small credit balance (off unless CONDUIT_MAX_TOKENS is set).
-  const maxTokens = Number(process.env.CONDUIT_MAX_TOKENS);
-  if (Number.isFinite(maxTokens) && maxTokens > 0) body.max_tokens = Math.floor(maxTokens);
+  if (maxTokens > 0) body.max_tokens = Math.floor(maxTokens);
 
   // One controller aborts the fetch/stream on user cancel or on any timeout.
   const ms = { headers: TIMEOUTS.headers(), firstToken: TIMEOUTS.firstToken(), idle: TIMEOUTS.idle(), ...timeouts };
@@ -122,7 +134,7 @@ export async function complete({ provider, model, messages, tools, cfg, signal, 
 
   let text = '';
   let usage = null;
-  let size = 0;
+  let size = 0, finish = '';
   const calls = [];
   // Some providers (Pollinations) send a low-balance notice as normal HTTP 200 text. Treat it as a 402 error so the route falls through.
   let billing = false;
@@ -155,6 +167,7 @@ export async function complete({ provider, model, messages, tools, cfg, signal, 
       if (chunk.error) throw new ProviderError(provider, chunk.error.code || 500, chunk.error.message || JSON.stringify(chunk.error));
       if (chunk.usage) usage = chunk.usage;
       if ((size += JSON.stringify(chunk).length) > 40_000_000) throw new ProviderError(provider, 0, 'the reply never ended');
+      if (chunk.choices?.[0]?.finish_reason) finish = chunk.choices[0].finish_reason;
       const d = chunk.choices?.[0]?.delta;
       if (!d) continue;
       const think = d.reasoning_content ?? d.reasoning;
@@ -177,20 +190,15 @@ export async function complete({ provider, model, messages, tools, cfg, signal, 
   } finally {
     stop();
   }
-  if (billing) throw new ProviderError(provider, 402, text.trim().split('\n')[0].slice(0, 200));
+  if (billing) throw Object.assign(new ProviderError(provider, 402, text.trim().split('\n')[0].slice(0, 200)), { notice: true });
   let toolCalls = calls.filter(Boolean).map((c, n) => ({ id: c.id || `call_${Date.now()}_${n}`, name: c.name, args: c.args || '{}' }));
   if (!toolCalls.length && tools?.length && holdFrom >= 0) {
     const found = textToolCalls(text.slice(holdFrom), tools.map((t) => t.function.name));
     if (found.length) { toolCalls = found; text = text.slice(0, holdFrom).trimEnd(); shown = text.length; }
   }
+  if (maxTokens && finish === 'length' && text && !toolCalls.length) text += '\n\n(Cut short to fit your free balance there. Say "go on" for the rest.)';
   if (shown < text.length) on.text?.(text.slice(shown));
   return { text, toolCalls, usage };
-}
-
-/** A provider's "you are out of balance / complete a quest" message sent as a normal reply. */
-export function isBillingNotice(text) {
-  return /more than your balance/i.test(text) || /This request needs about \$[\d.]+ available/i.test(text)
-    || /If this isn't your Pollinations account/i.test(text) || /Complete a Quest.*pollinations\.ai/i.test(text);
 }
 
 const NOTICE_STARTS = ['This request needs about $', "If this isn't your Pollinations account"];
@@ -247,7 +255,12 @@ export async function routed({ route, cfg, onSwitch, on = {}, told, ...rest }) {
   const all = route.filter((r) => { const p = byId(r.provider); return p && ready(p, cfg); });
   // Models that just failed, or that a check found dead, go to the back of the line, so no step waits for them first.
   const back = (r) => resting.get(r.provider + '/' + r.model) > now || isBad(r);
-  const usable = [...all.filter((r) => !back(r)), ...all.filter(back)];
+  const same = (a, b) => a.provider === b.provider && a.model === b.model;
+  const usable = [];
+  if (all.some(back)) await warmLists(cfg);
+  // A dead model gives its place to the same model at another provider, when there is one.
+  for (const r of all) { const use = back(r) ? twinOf(r, cfg, back) : r; if (use && !usable.some((x) => same(x, use))) usable.push(use); }
+  usable.push(...all.filter(back));
   if (!usable.length) throw new ProviderError('route', 0, 'No provider on the route has a key. Add one with /keys, or start Ollama.');
   // Say it once per chat when the first choice is passed over, so nobody wonders why another model answers.
   if (told && usable[0] !== all[0] && healthWord(all[0]) && !told.has(all[0].provider + '/' + all[0].model)) {
@@ -266,9 +279,14 @@ export async function routed({ route, cfg, onSwitch, on = {}, told, ...rest }) {
     } catch (e) {
       if (rest.signal?.aborted) throw e;
       last = e;
-      const next = usable[i + 1];
       if (e instanceof ProviderError && stateOf(e) && !shown) remember(r, stateOf(e));
-      if (e instanceof ProviderError && e.passOn) resting.set(r.provider + '/' + r.model, Date.now() + (e.status === 429 ? 60_000 : 5 * 60_000));
+      if (e instanceof ProviderError && e.passOn) {
+        resting.set(r.provider + '/' + r.model, Date.now() + (e.status === 429 ? 60_000 : 5 * 60_000));
+        await warmLists(cfg);
+        const twin = twinOf(r, cfg, (x) => resting.get(x.provider + '/' + x.model) > Date.now());
+        if (twin && !usable.slice(0, i + 1).some((x) => same(x, twin))) { const at = usable.findIndex((x) => same(x, twin)); if (at > 0) usable.splice(at, 1); usable.splice(i + 1, 0, twin); }
+      }
+      const next = usable[i + 1];
       if (shown || !(e instanceof ProviderError) || !e.passOn || !next) throw e;
       onSwitch?.({ from: r, to: next, reason: switchReason(e), error: e.message });
     }

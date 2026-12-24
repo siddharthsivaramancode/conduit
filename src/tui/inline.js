@@ -603,7 +603,7 @@ export async function inline({ cwd = process.cwd(), mode, model, initial, resume
       case '/compact': {
         if (agent.messages.length < 6) { note('The conversation is already short.'); break; }
         const nativeRoute = agent.route.filter((r) => { const p = byId(r.provider); return p && !p.engine && ready(p, agent.cfg); });
-        if (!nativeRoute.length) { note('Compacting needs a direct model (not OpenCode-only) on the route.', T.warn, '△'); break; }
+        if (!nativeRoute.length) { note('Compacting needs a direct model on the route.', T.warn, '△'); break; }
         out(`  ${c.dim('Compacting the conversation…')}`);
         try {
           const { routed } = await import('../llm.js');

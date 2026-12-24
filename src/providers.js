@@ -2,6 +2,7 @@
 // "models" are starting suggestions only: Conduit asks each provider for its live model list.
 
 import { opencodeBin, opencodeModels } from './engines/opencode.js';
+import { claudeUp, claudeModels, CLAUDE_MODELS, EFFORTS } from './engines/claude.js';
 import { isLocalUrl } from './safe.js';
 
 // Model ids that are not chat models: embeddings, audio, image/video, classifiers, tools, agents or live-only.
@@ -36,11 +37,11 @@ function chatOnly(extra) {
 export const PROVIDERS = [
   {
     id: 'nvidia', name: 'NVIDIA NIM', baseURL: 'https://integrate.api.nvidia.com/v1',
-    keyEnv: 'NVIDIA_API_KEY', signup: 'https://build.nvidia.com',
+    keyEnv: 'NVIDIA_API_KEY', signup: 'https://build.nvidia.com/settings/api-keys',
     free: 'Free, about 40 requests a minute, no token cap',
     models: ['nvidia/nemotron-3.5-lightning-30b-a3b', 'poolside/laguna-xs-2.1', 'nvidia/nemotron-3-ultra-550b-a55b', 'nvidia/nemotron-3.5-super-vl-120b-a12b', 'thinkingmachines/inkling-2-small', 'thinkingmachines/inkling-2-mini', 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning', 'qwen/qwen4-35b-a3b'],
     onlyChat: chatOnly(),
-    publicList: true,
+    publicList: true, keyCheck: 'nvidia/nemotron-3.5-lightning-30b-a3b',
     probe: true, // no daily cap, so every model can be tried to see which ones answer
   },
   {
@@ -95,7 +96,7 @@ export const PROVIDERS = [
     id: 'pollinations', name: 'Pollinations', baseURL: 'https://gen.pollinations.ai/v1',
     keyEnv: 'POLLINATIONS_API_KEY', signup: 'https://enter.pollinations.ai',
     free: '2,000 requests a day with a Quest balance',
-    models: ['deepseek/deepseek-v4.1-flash-1017', 'moonshotai/kimi-k3.1-pro', 'z-ai/glm-5.3', 'minimax/minimax-m3'],
+    openKey: true, models: ['deepseek/deepseek-v4.1-flash-1017', 'moonshotai/kimi-k3.1-pro', 'z-ai/glm-5.3', 'minimax/minimax-m3'],
     onlyChat: chatOnly((m) => {
       if (!m || typeof m !== 'object') return true;
       if (m.category !== undefined && m.category !== 'text') return false;
@@ -108,6 +109,12 @@ export const PROVIDERS = [
     id: 'opencode', name: 'OpenCode', engine: 'opencode', keyless: true, signup: 'https://opencode.ai',
     free: 'Free models through OpenCode, no key needed',
     models: ['opencode/deepseek-v4.1-flash-free', 'opencode/big-pickle'],
+  },
+  {
+    // Never on a route by itself: it uses the user's own plan, so they pick it.
+    id: 'claude', name: 'Claude Code', engine: 'claude', keyless: true, signup: 'https://claude.com/claude-code',
+    free: 'Runs on your own Claude plan',
+    models: CLAUDE_MODELS,
   },
   {
     id: 'ollama', name: 'Ollama (this PC)', baseURL: 'http://127.0.0.1:11434/v1',
@@ -185,21 +192,30 @@ export function pruneRoute(route, cfg = {}) {
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
-  }).map((r) => ({ provider: r.provider, model: String(r.model) }));
+  }).map((r) => ({ provider: r.provider, model: String(r.model), ...(r.provider === 'claude' && EFFORTS.includes(r.effort) ? { effort: r.effort } : {}) }));
 }
+
+/** Is the program behind an engine installed? */
+export const engineUp = (p) => (p.engine === 'claude' ? claudeUp() : !!opencodeBin());
+
+/** Models on Pollinations that a stranger runs. The name is whatever they typed, and they can read what is sent. */
+export const isCommunity = (model) => /^community\//i.test(String(model));
 
 /** A provider is usable when it has a key, or when it runs locally and answers. */
 export function ready(p, cfg = {}) {
-  if (p.engine === 'opencode') return !!opencodeBin();
+  if (p.engine) return engineUp(p);
   if (p.keyless) return true;
   if (!keyFor(p, cfg)) return false;
   return (p.extraEnv || []).every((k) => process.env[k] || cfg.extra?.[k]);
 }
 
 const cache = new Map();
+/** The models a provider is known to have, without asking it again. */
+export const knownModels = (p) => cache.get(p.id)?.models || p.models;
 
 /** Ask a provider for its live model list. Falls back to the built-in suggestions. */
 export async function listModels(p, cfg = {}, { timeout = 6000 } = {}) {
+  if (p.engine === 'claude') return (await claudeModels()).map((m) => m.id);
   if (p.engine === 'opencode') { const l = await opencodeModels(); return l.length ? l : p.models.slice(); }
   const hit = cache.get(p.id);
   if (hit && Date.now() - hit.at < 10 * 60_000) return hit.models;
@@ -224,21 +240,32 @@ export async function listModels(p, cfg = {}, { timeout = 6000 } = {}) {
   }
 }
 
+let warmedAt = 0;
+/** Have every keyed provider's list at hand, so the same model can be found elsewhere. At most one try every ten minutes. */
+export async function warmLists(cfg = {}) {
+  if (Date.now() - warmedAt < 10 * 60_000) return; warmedAt = Date.now();
+  await Promise.all(PROVIDERS.filter((p) => p.baseURL?.startsWith('https:') && !cache.has(p.id) && ready(p, cfg)).map((p) => listModels(p, cfg, { timeout: 2500 })));
+}
+
 /** Is a local server (Ollama, LM Studio) running right now? */
 export async function localUp(p) {
-  if (p.engine === 'opencode') return !!opencodeBin();
+  if (p.engine) return engineUp(p);
   try {
     const res = await fetch(p.baseURL + '/models', { redirect: 'error', signal: AbortSignal.timeout(1200) });
     return res.ok;
   } catch { return false; }
 }
 
+const REFUSED = { ok: false, note: 'that key was refused, check it and try again' };
+/** Gemini answers 400, not 401, to a wrong key. */
+const refused = async (res) => res.status === 401 || res.status === 403 || (res.status === 400 && /api.?key/i.test(await res.clone().text().catch(() => '')));
+
 /**
  * Check whether a saved key works. Uses /models where the provider has it, otherwise a tiny chat request.
  * Network failures keep the key ("saved, could not check") instead of throwing it away.
  */
 export async function verifyProvider(p, cfg = {}, { timeout = 20_000 } = {}) {
-  if (p.engine === 'opencode') return { ok: !!opencodeBin(), note: opencodeBin() ? 'OpenCode installed' : 'OpenCode not installed' };
+  if (p.engine) { const up = engineUp(p); return { ok: up, note: `${p.name} ${up ? 'installed' : 'not installed'}` }; }
   if (p.local) { const up = await localUp(p); return { ok: up, note: up ? 'running' : 'not running' }; }
   const key = keyFor(p, cfg);
   const source = keySource(p, cfg);
@@ -248,13 +275,22 @@ export async function verifyProvider(p, cfg = {}, { timeout = 20_000 } = {}) {
   if (p.listPath !== null) {
     try {
       const res = await fetch(baseURL(p, cfg) + '/models', { redirect: 'error', headers, signal: AbortSignal.timeout(timeout) });
-      if (res.status === 401 || res.status === 403) return { ok: false, note: 'that key was refused, check it and try again' };
+      if (await refused(res)) return REFUSED;
       if (!res.ok) return { ok: true, note: `key saved (provider answered ${res.status})${from}` };
       const j = await res.json().catch(() => ({}));
       let list = Array.isArray(j) ? j : j.data || j.models || [];
       if (p.onlyFree) list = list.filter(p.onlyFree);
       if (p.onlyChat) list = list.filter(p.onlyChat);
       const n = list.length;
+      if (p.openKey) return { ok: true, note: `key saved (${p.name} answers without checking keys, so it could not be tested)${from}` };
+      // These show their list to anyone, so it proves nothing about the key. A model that does not exist costs nothing and is refused only after the key is checked.
+      if (p.publicList && key) {
+        // No answer in time is not a refusal: a wrong key is turned down at once, a slow model is not.
+        const t = await fetch(baseURL(p, cfg) + '/chat/completions', { redirect: 'error', method: 'POST', headers, signal: AbortSignal.timeout(Math.min(timeout, 8000)), body: JSON.stringify({ model: p.keyCheck || 'conduit/key-check', messages: [{ role: 'user', content: 'hi' }], max_tokens: 1 }) }).catch(() => null);
+        if (!t) return { ok: true, note: `key saved, it was not refused${from}` };
+        if (await refused(t)) return REFUSED;
+        if (t.status >= 500) return { ok: true, note: `key saved (provider answered ${t.status})${from}` };
+      }
       return { ok: true, note: `${n ? `key works, ${n} model${n === 1 ? '' : 's'}` : 'key works'}${from}` };
     } catch {
       return { ok: true, note: `key saved (could not reach ${p.name} to check)${from}` };
@@ -268,7 +304,7 @@ export async function verifyProvider(p, cfg = {}, { timeout = 20_000 } = {}) {
       method: 'POST', headers, signal: AbortSignal.timeout(timeout),
       body: JSON.stringify({ model, messages: [{ role: 'user', content: 'hi' }], max_tokens: 1, stream: false }),
     });
-    if (res.status === 401 || res.status === 403) return { ok: false, note: 'that key was refused, check it and try again' };
+    if (await refused(res)) return REFUSED;
     if (res.ok) return { ok: true, note: `key works${from}` };
     if (res.status === 429) return { ok: true, note: `key works (busy right now)${from}` };
     return { ok: true, note: `key saved (provider answered ${res.status})${from}` };

@@ -9,6 +9,7 @@ import { PassThrough } from 'node:stream';
 import { Agent, defaultRoute, bestRoute, BEST } from '../agent.js';
 import { checkModels, healthOf, healthWord, needsCheck, sortByHealth } from '../health.js';
 import { PROVIDERS, keyNames, byId, ready, listModels, localUp, useCustom, verifyProvider, modelAllowed } from '../providers.js';
+import { claudeName } from '../engines/claude.js';
 import { loadConfig, update, configPath, listSessions, loadSession } from '../config.js';
 import { detect, runHeadless, openWindow } from '../crew.js';
 import { APP, VERSION } from '../meta.js';
@@ -546,7 +547,7 @@ export async function tui({ cwd = process.cwd(), mode, model, initial, resume, s
     }));
     if (S.dialog?.title !== title) return;
     const items = [];
-    const tag = (p, m) => [/kimi|glm-5|deepseek-v4|minimax-m3/.test(m) ? '1M' : '', p.engine ? 'free · no key' : p.local ? 'this PC' : 'free'].filter(Boolean).join(' · ');
+    const tag = (p, m) => [/kimi|glm-5|deepseek-v4|minimax-m3/.test(m) ? '1M' : '', p.engine === 'claude' ? 'your plan' : p.engine ? 'free · no key' : p.local ? 'this PC' : 'free'].filter(Boolean).join(' · ');
     const route = S.agent.route;
     const best = BEST.filter(([pid]) => groups.find((g) => g.p.id === pid)?.ok);
     if (best.length) {
@@ -559,7 +560,7 @@ export async function tui({ cwd = process.cwd(), mode, model, initial, resume, s
     }
     for (const g of groups.filter((x) => x.ok)) {
       items.push({ header: true, label: g.p.name, note: g.p.free });
-      for (const m of sortByHealth(g.p.id, g.models).slice(0, 80)) items.push({ label: m, dimmed: !!healthWord({ provider: g.p.id, model: m }), right: healthWord({ provider: g.p.id, model: m }) || (healthOf({ provider: g.p.id, model: m }) ? '✓ answers' : tag(g.p, m)), group: g.p.name, value: { provider: g.p.id, model: m } });
+      for (const m of sortByHealth(g.p.id, g.models).slice(0, 80)) items.push({ label: g.p.engine === 'claude' ? claudeName(m) : m, dimmed: !!healthWord({ provider: g.p.id, model: m }), right: healthWord({ provider: g.p.id, model: m }) || (healthOf({ provider: g.p.id, model: m }) ? '✓ answers' : tag(g.p, m)), group: g.p.name, value: { provider: g.p.id, model: m } });
     }
     const locked = groups.filter((x) => !x.ok && !x.p.local && !x.p.engine);
     if (locked.length) {
@@ -570,7 +571,7 @@ export async function tui({ cwd = process.cwd(), mode, model, initial, resume, s
       }
     }
     const offline = groups.filter((x) => !x.ok && (x.p.local || x.p.engine));
-    if (offline.length) { items.push({ header: true, label: 'Not running' }); offline.forEach((g) => items.push({ label: g.p.name, right: g.p.engine ? 'npm i -g opencode-ai' : 'start it to use local models', dimmed: true, value: null, browseOnly: true })); }
+    if (offline.length) { items.push({ header: true, label: 'Not running' }); offline.forEach((g) => items.push({ label: g.p.name, right: g.p.engine === 'claude' ? 'claude.com/claude-code' : g.p.engine ? 'npm i -g opencode-ai' : 'start it to use local models', dimmed: true, value: null, browseOnly: true })); }
     S.dialog.items = items;
     S.dialog.footer = '↑↓ move · enter choose · type to search';
     S.dialog.onPick = (it) => {

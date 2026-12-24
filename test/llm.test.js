@@ -62,8 +62,17 @@ test('user abort stops the request without falling back', async () => {
   hang.close(); ok.close();
 });
 
+test('a small balance gets a shorter answer from the same model before another one is tried', async () => {
+  const no = { text: 'This request needs about $0.1434 available. That is more than your balance.' };
+  const p = await fakeProvider([no, no, { text: 'short' }, { text: 'again' }]); add('smallA', p); const switches = [];
+  const go = () => routed({ route: [{ provider: 'smallA', model: 'm' }], cfg: {}, messages: [{ role: 'user', content: 'hi' }], onSwitch: (s) => switches.push(s) });
+  assert.equal((await go()).text, 'short'); assert.equal((await go()).text, 'again');
+  assert.deepEqual(p.seen.map((x) => x.max_tokens), [undefined, 8000, 3000, 3000]); assert.equal(switches.length, 0);
+  p.close();
+});
+
 test('a low-balance notice sent as a normal 200 reply falls back to the next provider', async () => {
-  const broke = await fakeProvider([{ text: 'This request needs about $0.0510 available. That is more than your balance. [Complete a Quest](https://enter.pollinations.ai/quests)' }]);
+  const broke = await fakeProvider(Array.from({ length: 4 }, () => ({ text: 'This request needs about $0.0510 available. That is more than your balance. [Complete a Quest](https://enter.pollinations.ai/quests)' })));
   const ok = await fakeProvider([{ text: 'real answer' }]);
   add('brokeA', broke); add('okD', ok);
   const shown = [];

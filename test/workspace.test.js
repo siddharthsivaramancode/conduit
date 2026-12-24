@@ -111,7 +111,7 @@ test('the map lists real project files and how they are connected', async () => 
   assert.deepEqual(projectMap(dir, ['src/a.js', 'gone.js', '../outside.js', '']).files, ['src/a.js']);
 });
 
-test('the landing page draws with the same map code as the app', () => {
-  const at = (f) => fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
-  assert.equal(at('site/graph.js'), at('ui/graph.js'), 'run node scripts/site.mjs');
+test('the landing page only names files that exist', () => {
+  const root = new URL('../', import.meta.url), text = fs.readFileSync(new URL('site/site.js', root), 'utf8');
+  for (const f of new Set(text.match(/(?<=')\+?(src|ui|test)\/[\w./-]+\.js(?=')/g))) assert.ok(fs.existsSync(new URL(f.replace('+', ''), root)), f);
 });

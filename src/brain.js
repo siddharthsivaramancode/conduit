@@ -3,11 +3,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import readline from 'node:readline';
 import { listSessions } from './config.js';
 import { isInside, isSecret, plain } from './safe.js';
 
-const MAX_TEXT = 24_000, MAX_FILE = 200_000_000, MAX_CHATS = 400, MAX_LINE = 400_000;
+const MAX_TEXT = 120_000, SHOWN = 24_000, MAX_FILE = 200_000_000, MAX_CHATS = 400, MAX_LINE = 400_000;
 const WRITES = /edit|write|patch|notebook/i, READS = /read|view/i;
 const flat = (s) => plain(s).replace(/\s+/g, ' ').trim();
 
@@ -61,16 +60,33 @@ export function claudeLine(c, line) {
   return acts;
 }
 
-const seen = new Map(); // transcript path -> { size, mtime, chat }
+const seen = new Map(); // transcript path -> { size, mtime, pos, chat }
 
-async function readClaude(file, stat) {
+/** Transcripts only ever grow, and can be hundreds of megabytes, so a second read starts where the last one ended. */
+function readClaude(file, stat) {
+  // One read of a file at a time, or two of them would add the same lines twice.
+  const run = (reading.get(file) || Promise.resolve()).catch(() => {}).then(() => readMore(file, stat));
+  reading.set(file, run); const done = () => { if (reading.get(file) === run) reading.delete(file); }; run.then(done, done);
+  return run;
+}
+const reading = new Map();
+async function readMore(file, stat) {
   const old = seen.get(file);
-  if (old && old.size === stat.size && old.mtime === stat.mtimeMs) return old.chat;
-  const c = blank('claude-' + path.basename(file, '.jsonl'), 'claude', '');
-  const lines = readline.createInterface({ input: fs.createReadStream(file, 'utf8'), crlfDelay: Infinity });
-  for await (const l of lines) claudeLine(c, l);
+  if (old && (old.size === stat.size && old.mtime === stat.mtimeMs || old.size > stat.size && old.mtime >= stat.mtimeMs)) return old.chat;
+  const more = old && stat.size > old.size, c = more ? old.chat : blank('claude-' + path.basename(file, '.jsonl'), 'claude', '');
+  let pos = more ? old.pos : 0, held = [], size = 0;
+  for await (const chunk of fs.createReadStream(file, { start: pos, end: stat.size - 1, highWaterMark: 1 << 20 })) {
+    let from = 0;
+    for (let nl; (nl = chunk.indexOf(10, from)) >= 0; from = nl + 1) {
+      const n = size + nl - from; pos += n + 1;
+      // A line too long to matter is dropped before it is turned into text.
+      if (n && n <= MAX_LINE) claudeLine(c, (held.length ? Buffer.concat([...held, chunk.subarray(from, nl)]) : chunk.subarray(from, nl)).toString('utf8'));
+      held = []; size = 0;
+    }
+    size += chunk.length - from; if (size <= MAX_LINE) held.push(chunk.subarray(from)); else held = [];
+  }
   c.updated ||= stat.mtimeMs;
-  seen.set(file, { size: stat.size, mtime: stat.mtimeMs, chat: c });
+  seen.set(file, { size: stat.size, mtime: stat.mtimeMs, pos, chat: c });
   return c;
 }
 
@@ -93,7 +109,7 @@ function transcripts(root = claudeHome()) {
 function conduitChats() {
   return listSessions().slice(0, MAX_CHATS).map((s) => {
     const c = blank(s.id, 'conduit', s.cwd || '');
-    c.via = s.via || s.route?.[0] || null; c.title = s.title; c.updated = s.updated || 0;
+    c.engine = s.claude?.ids?.claude || ''; c.via = s.via || s.route?.[0] || null; c.title = s.title; c.updated = s.updated || 0;
     for (const m of s.messages) {
       if (!m || typeof m !== 'object') continue;
       if (m.via) c.via = m.via;
@@ -113,7 +129,10 @@ async function all(withClaude, budget = Infinity) {
     if (Date.now() - start > budget && !(old?.size === t.stat.size && old.mtime === t.stat.mtimeMs)) { if (old) { if (old.chat.turns) out.push(old.chat); } else out.more++; continue; }
     try { const c = await readClaude(t.file, t.stat); if (c.turns) out.push(c); } catch {}
   }
-  return out.sort((a, b) => b.updated - a.updated);
+  // A Conduit chat that Claude answered is also in Claude's own list. It is shown once, as the Conduit chat.
+  const own = new Set(out.map((c) => c.engine && 'claude-' + c.engine));
+  const list = out.filter((c) => !own.has(c.id)); list.more = out.more;
+  return list.sort((a, b) => b.updated - a.updated);
 }
 
 const samePlace = (a, b) => !!a && !!b && path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
@@ -133,9 +152,11 @@ export async function brain(root, { claude = false, q = '' } = {}) {
 
 /** One chat to read: what was asked, the last answer, and the whole text up to a limit. */
 export async function recall(root, id, { claude = false } = {}) {
-  const c = (await all(claude)).find((x) => x.id === id);
+  // Only the one that was asked for is read, not every chat there is.
+  const t = id.startsWith('claude-') ? claude && transcripts().find((x) => 'claude-' + path.basename(x.file, '.jsonl') === id) : null;
+  const c = t ? await readClaude(t.file, t.stat) : id.startsWith('claude-') ? null : conduitChats().find((x) => x.id === id);
   if (!c) throw new Error('That chat is gone');
-  return { id: c.id, source: c.source, title: flat(c.title || c.first).slice(0, 90), folder: c.cwd, updated: c.updated, first: plain(c.first), last: plain(c.last), text: c.text,
+  return { id: c.id, source: c.source, title: flat(c.title || c.first).slice(0, 90), folder: c.cwd, updated: c.updated, first: plain(c.first), last: plain(c.last), text: c.text.slice(0, SHOWN),
     files: [...c.files].map(([f, kind]) => ({ path: inProject(root, f) || f, inside: !!inProject(root, f), kind })).filter((f) => !isSecret(f.path)).slice(-60) };
 }
 

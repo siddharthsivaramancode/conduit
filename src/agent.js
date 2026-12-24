@@ -7,6 +7,7 @@ import { TOOLS, schemas, SHELL, badArgs } from './tools.js';
 import { plain, reveal, mapStrings, safePath, isInside, isSecret, isGuarded, isRisky, realPath, childEnv, redact } from './safe.js';
 import { routed, ProviderError, switchReason } from './llm.js';
 import { runOpenCode } from './engines/opencode.js';
+import { runClaudeCode } from './engines/claude.js';
 import { isBad } from './health.js';
 import { PROVIDERS, byId, ready, localUp, listModels, useCustom, pruneRoute, modelAllowed, keyNames, keyValues } from './providers.js';
 import { loadConfig, saveSession } from './config.js';
@@ -89,6 +90,8 @@ export class Agent extends EventEmitter {
     this.messages = session?.messages || [];
     this.usage = { prompt: session?.usage?.prompt || 0, completion: session?.usage?.completion || 0 };
     this.context = 0;
+    // Claude Code keeps its own copy of a chat, so a saved chat can carry on where it was.
+    this.engineSession = { ...(session?.claude?.ids || {}) }; this.engineSeen = { ...(session?.claude?.seen || {}) }; this.fork = session?.claude?.fork;
   }
 
   /** Everything sent to a screen passes through here, so models and tools cannot send terminal control codes. */
@@ -183,13 +186,17 @@ export class Agent extends EventEmitter {
           try {
             this.via = r;
             this.emit('step', { step: 0, via: r });
-            const out = await runOpenCode({
-              cwd: this.cwd, model: r.model, text: this.engineText(text), sessionId: this.engineSession?.[r.model], mode: this.mode, signal,
+            const claude = p.engine === 'claude', slot = claude ? 'claude' : r.model; // Claude keeps one conversation whichever of its models answers
+            const go = () => (claude ? runClaudeCode : runOpenCode)({
+              cwd: this.cwd, model: r.model, effort: r.effort, text: this.engineText(text, slot), sessionId: this.engineSession[slot], fork: this.fork, mode: this.mode, signal, secretNames: keyNames(), onSession: (id) => { if (claude) this.engineSession[slot] = id; },
               emit: (type, data) => this.emit(type, data), ask: (req) => this.engineAsk(req),
             });
-            (this.engineSession ||= {})[r.model] = out.sessionId;
+            let out;
+            try { out = await go(); } catch (e) { if (!e.noSession) throw e; delete this.engineSession[slot]; out = await go(); }
+            this.engineSession[slot] = out.sessionId; if (claude) this.fork = false;
+            this.engineSeen[slot] = this.messages.length + 1;
             this.usage.prompt += out.usage.prompt; this.usage.completion += out.usage.completion; if (out.usage.context) this.context = out.usage.context;
-            this.messages.push({ role: 'assistant', content: out.text || '(OpenCode finished without a written answer.)', via: r });
+            this.messages.push({ role: 'assistant', content: out.text || `(${p.name} finished without a written answer.)`, via: r });
             lastErr = null;
             break;
           } catch (e) {
@@ -234,14 +241,16 @@ export class Agent extends EventEmitter {
     const next = text === undefined ? String(this.messages[i].content ?? '') : String(text).trim();
     if (!next) throw new Error('Message is empty');
     this.messages = this.messages.slice(0, i);
-    this.engineSession = {}; // let engines read the kept history again
+    this.engineSession = {}; this.engineSeen = {}; // let engines read the kept history again
     await this.send(next);
   }
 
   /** Engines keep their own memory per model; give them earlier turns once when they join mid-conversation. */
-  engineText(text) {
-    const prior = this.messages.slice(0, -1).filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content);
-    if (!prior.length || Object.keys(this.engineSession || {}).length) return text;
+  engineText(text, slot) {
+    // What this engine already heard is left out; what other models said since is told once.
+    const from = this.engineSession[slot] ? this.engineSeen[slot] || 0 : 0;
+    const prior = this.messages.slice(from, -1).filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content);
+    if (!prior.length) return text;
     const recap = prior.slice(-8).map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${String(m.content).slice(0, 1500)}`).join('\n\n');
     return `Earlier in this conversation:\n${recap}\n\nNow: ${text}`;
   }
@@ -360,10 +369,11 @@ export class Agent extends EventEmitter {
     return copy;
   }
 
-  clear() { this.messages = []; this.title = ''; this.id = randomUUID().slice(0, 8); this.usage = { prompt: 0, completion: 0 }; this.context = 0; }
+  clear() { this.messages = []; this.title = ''; this.id = randomUUID().slice(0, 8); this.usage = { prompt: 0, completion: 0 }; this.context = 0; this.engineSession = {}; this.engineSeen = {}; }
 
   save() {
     if (!this.messages.length) return;
-    try { saveSession({ id: this.id, cwd: this.cwd, title: this.title, updated: Date.now(), messages: this.messages, usage: this.usage, via: this.via }); } catch {}
+    try { saveSession({ id: this.id, cwd: this.cwd, title: this.title, updated: Date.now(), messages: this.messages, usage: this.usage, via: this.via,
+      ...(this.engineSession.claude ? { claude: { ids: { claude: this.engineSession.claude }, seen: { claude: this.engineSeen.claude || 0 }, fork: this.fork || undefined } } : {}) }); } catch {}
   }
 }

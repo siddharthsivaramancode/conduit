@@ -30,7 +30,7 @@ If [OpenCode](https://opencode.ai) is installed, its free models work with no ke
 
 | Provider | What is free | Get a key |
 | --- | --- | --- |
-| NVIDIA NIM | about 40 requests a minute | [build.nvidia.com](https://build.nvidia.com) |
+| NVIDIA NIM | about 40 requests a minute | [build.nvidia.com](https://build.nvidia.com/settings/api-keys) |
 | Groq | small daily limits, very fast | [console.groq.com](https://console.groq.com/keys) |
 | Google Gemini | a free tier with a Google account | [aistudio.google.com](https://aistudio.google.com/apikey) |
 | OpenRouter | `:free` models, 50 requests a day | [openrouter.ai](https://openrouter.ai/keys) |
@@ -48,9 +48,12 @@ Free tiers change often; these were checked in December 2026. Conduit reads each
 - **Keeps going.** Rate limits, used-up credit, outages and models that hang all move the work to the next wire.
 - **Asks first.** You approve each edit and command, or allow a kind of step for the rest of the chat.
 - **Works as a team.** Give one job to Claude Code and several free models, watch their cursors move over your files, and read what they found on one shared board. [More about it](docs/team.md).
-- **Remembers.** The Mind is a map of your project. Every Conduit chat, and your Claude Code chats if you connect them, is wired to the files it touched.
+- **Remembers.** Every Conduit chat, and your Claude Code chats if you connect them, is wired to the files it touched. Search them all, or carry on with an old one.
 - **Skips models that never answer.** It tries NVIDIA's models for you, puts the working ones first and moves past the rest.
 - **Runs helpers.** For a big job, helper agents read different parts of the code at the same time.
+- **Runs Claude Code.** Pick any Claude model your plan offers, and how much effort it puts in, and it works inside Conduit on your own Claude plan, with Conduit's permission prompts. When it hits its limit, the next model on the route carries on.
+- **Finds a stand-in.** When a model stops answering, Conduit looks for the same model at another provider you have a key for.
+- **Tests itself.** **Settings, Test everything** tries each model and key, Claude Code, Git and the terminal, and says what to fix.
 - **Drives OpenCode.** Pick an `opencode/…` model and its agent runs inside Conduit, with Conduit's permission prompts.
 - **Has no runtime dependencies.** The terminal app is plain Node.js. Electron is only needed for the desktop window.
 

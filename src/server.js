@@ -7,17 +7,19 @@ import { spawn } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { Agent, defaultRoute } from './agent.js';
-import { PROVIDERS, byId, ready, listModels, localUp, useCustom, pruneRoute, modelAllowed, verifyProvider, keySource, keyNames } from './providers.js';
+import { PROVIDERS, byId, isCommunity, ready, listModels, localUp, useCustom, pruneRoute, modelAllowed, verifyProvider, keySource, keyNames } from './providers.js';
 import { wireOf } from './tui/brand.js';
 import { loadConfig, update, listSessions, loadSession, saveSession, deleteSession, configPath, HOME } from './config.js';
 import { detect, runHeadless, openWindow } from './crew.js';
 import { SHELL, killTree } from './tools.js';
 import { safePath, isInside, realPath, which, childEnv, plain, openUrl } from './safe.js';
 import { search } from './search.js';
-import { checkModels, healthOf, isBad, needsCheck, sortByHealth } from './health.js';
+import { checkModels, healthOf, isBad, needsCheck, sortByHealth, tryModel, twinOf } from './health.js';
 import { trash, restore, emptyOld } from './trash.js';
 import { actOf, brain, followClaude, hasClaude, inProject as onMap, recall } from './brain.js';
-import { boardFile, brief, claudePath, clearBoard, post, readBoard, runClaude } from './team.js';
+import { boardFile, brief, clearBoard, post, readBoard, runClaude } from './team.js';
+import { claudePath, claudePlan, claudeStatus, linkBoard, runClaudeCode } from './engines/claude.js';
+import { runOpenCode } from './engines/opencode.js';
 import { VERSION, APP } from './meta.js';
 
 const UI = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ui');
@@ -57,7 +59,7 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
   };
 
   // ---------- the team space ----------
-  const CLAUDE_WIRE = '#EFE6D5';
+  const CLAUDE_WIRE = wireOf('claude');
   const board = () => broadcast('team_board', readBoard(project));
   /** Tell the map what an agent just did. Two agents changing one file is worth a warning on the board. */
   function act(who, a) {
@@ -77,12 +79,12 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
     unfollow?.(); unfollow = null;
     if (watched) fs.unwatchFile(watched, board);
     watched = boardFile(project); fs.watchFile(watched, { interval: 1000, persistent: false }, board);
-    if (cfg.brain?.claude) unfollow = followClaude(project, (c, a) => { if (![...jobs.values()].some((j) => j.session && c.id === 'claude-' + j.session)) act({ id: c.id, name: 'Claude Code', wire: CLAUDE_WIRE }, a); });
+    if (cfg.brain?.claude) unfollow = followClaude(project, (c, a) => { if (![...jobs.values()].some((j) => j.session && c.id === 'claude-' + j.session) && ![...chats.values()].some((x) => x.busy && byId(x.via?.provider)?.engine === 'claude')) act({ id: c.id, name: 'Claude Code', wire: CLAUDE_WIRE }, a); });
   }
   function agentList() {
     const out = [{ id: 'claude', name: 'Claude Code', note: 'Uses your Claude plan', wire: CLAUDE_WIRE, ready: !!claudePath(), edits: 'files only' }];
     return defaultRoute(cfg).then((route) => {
-      for (const r of route.slice(0, 8)) { const p = byId(r.provider); out.push({ id: `conduit:${r.provider}/${r.model}`, name: r.model.split('/').pop().replace(/[:-]free$/, ''), note: p?.name || r.provider, wire: wireOf(r.provider), ready: true, edits: 'asks first', slow: isBad(r) }); }
+      for (const r of route.filter((x) => x.provider !== 'claude').slice(0, 8)) { const p = byId(r.provider); out.push({ id: `conduit:${r.provider}/${r.model}`, name: r.model.split('/').pop().replace(/[:-]free$/, ''), note: p?.name || r.provider, wire: wireOf(r.provider), ready: true, edits: 'asks first', slow: isBad(r) }); }
       for (const c of detect()) if (c.installed && c.headless) out.push({ id: 'crew:' + c.id, name: c.name, note: 'Follows its own rules', wire: '#D0D0D0', ready: true, edits: 'own rules' });
       return out;
     });
@@ -122,7 +124,7 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
   }
 
   function wire(agent) {
-    agent.on('tool', (d) => { if (d.name !== 'task') act(agent.jobAs || { id: agent.id, name: String(agent.via?.model || agent.route[0]?.model || 'Conduit').split('/').pop().replace(/[:-]free$/, ''), wire: wireOf(agent.via?.provider || agent.route[0]?.provider) }, actOf(String(d.name), { path: d.target })); });
+    agent.on('tool', (d) => { if (d.name !== 'task') act(agent.jobAs || { id: agent.id, name: (agent.via || agent.route[0])?.provider === 'claude' ? 'Claude Code' : String(agent.via?.model || agent.route[0]?.model || 'Conduit').split('/').pop().replace(/[:-]free$/, ''), wire: wireOf(agent.via?.provider || agent.route[0]?.provider) }, actOf(String(d.name), { path: d.target })); });
     for (const e of ['done', 'error']) agent.on(e, () => { if (!agent.jobAs) broadcast('team_act', { id: agent.id, kind: 'gone', at: Date.now() }); });
     for (const e of EVENTS) agent.on(e, (d) => broadcast(e, e === 'error' ? { message: d.message } : e === 'notice' ? { message: d } : d, agent.id));
     agent.on('done', () => broadcast('chats', chatList()));
@@ -139,7 +141,7 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
 
   const routeView = (route) => route.map((r) => {
     const p = byId(r.provider);
-    return { ...r, name: p?.name || r.provider, wire: wireOf(r.provider), ready: !!p && ready(p, cfg), health: healthOf(r)?.state || '' };
+    return { ...r, name: p?.name || r.provider, wire: wireOf(r.provider), ready: !!p && ready(p, cfg), health: healthOf(r)?.state || '', twin: isBad(r) ? twinOf(r, cfg) : null };
   });
 
   function chatList() {
@@ -233,6 +235,44 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
     return files;
   }
 
+  // ---------- testing everything ----------
+  const name = (m) => String(m).split('/').pop().replace(/[:-]free$/, '');
+  async function testList() {
+    const out = [], route = cfg.route?.length ? pruneRoute(cfg.route, cfg) : await defaultRoute(cfg), had = new Set();
+    route.forEach((r) => { const p = byId(r.provider); if (!p) return; had.add(p.id); out.push({ id: `model:${r.provider}/${r.model}`, group: 'Your route', name: r.model === 'default' ? 'Claude Code' : name(r.model), on: p.name, wire: wireOf(p.id), provider: p.id, ...r }); });
+    for (const p of PROVIDERS) {
+      if (had.has(p.id) || p.engine === 'claude' || !(p.local ? await localUp(p) : ready(p, cfg))) continue;
+      const list = sortByHealth(p.id, (await listModels(p, cfg)).filter((m) => modelAllowed(p, m)));
+      if (list[0]) out.push({ id: `model:${p.id}/${list[0]}`, group: 'Other keys', name: p.name, on: name(list[0]), wire: wireOf(p.id), provider: p.id, model: list[0] });
+    }
+    if (!had.has('claude')) out.push({ id: 'model:claude/haiku', group: 'Claude Code', name: 'Claude Code', on: 'one short question, on your plan', wire: CLAUDE_WIRE, provider: 'claude', model: 'haiku' });
+    out.push({ id: 'files', group: 'This project', name: 'Reading files', on: '' }, { id: 'git', group: 'This project', name: 'Git', on: '' }, { id: 'terminal', group: 'This project', name: 'Running a command', on: '' });
+    return out;
+  }
+  async function runTest(t) {
+    const WHY = { 401: 'The key was refused', 403: 'The key was refused', 402: 'It costs more than your free balance there', 404: 'Not on your account', 410: 'Not on your account', 408: 'No answer in 20 seconds', 429: 'At its limit right now', 0: 'Could not be reached' };
+    if (t.id === 'files') { const m = await search({ kind: 'map', root: project, list: null }); return { ok: true, note: `${m.files.length} files read` }; }
+    if (t.id === 'git') { const g = await git('rev-parse', '--abbrev-ref', 'HEAD'); return g.code === 0 ? { ok: true, note: `on ${plain(g.out).trim()}` } : { ok: null, note: 'This folder has no git history' }; }
+    if (t.id === 'terminal') { const r = await run(process.execPath, ['--version'], { timeout: 10_000 }); return { ok: r.code === 0, note: r.code === 0 ? 'Works' : 'A command could not be started' }; }
+    const p = byId(t.provider);
+    if (p.engine) {
+      const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 60_000);
+      try {
+        // An empty folder and no saved session, so a test leaves nothing behind and sees nothing of the project.
+        const cwd = path.join(os.tmpdir(), 'conduit-test'); fs.mkdirSync(cwd, { recursive: true });
+        const r = await (p.engine === 'claude' ? runClaudeCode : runOpenCode)({ cwd, model: p.engine === 'claude' ? 'haiku' : t.model, text: 'Reply with the single word: ready', mode: 'plan', signal: ctl.signal, emit() {}, ask: async () => 'no', keep: false, secretNames: keyNames() });
+        return r.aborted ? { ok: false, note: 'No answer in 60 seconds' } : { ok: !!r.text.trim(), note: r.text.trim() ? 'Answers' : 'It gave an empty answer' };
+      } catch (e) { return { ok: false, note: plain(e.message).slice(0, 200) }; } finally { clearTimeout(timer); }
+    }
+    if (p.local && !(await localUp(p))) return { ok: null, note: `${p.name} is not running` };
+    const r = await tryModel(p, t.model, cfg, { timeout: 20_000, full: true });
+    if (r.state === 'ok') return { ok: true, note: 'Answers' };
+    // The same model elsewhere only counts once it has answered too.
+    let twin; for (let i = 0; i < 3 && (twin = twinOf(t, cfg)); i++) { const x = await tryModel(byId(twin.provider), twin.model, cfg, { timeout: 20_000, full: true }); if (x.state === 'ok') break; if (!x.state) { twin = null; break; } }
+    const refused = r.status === 401 || r.status === 403;
+    return { ok: twin ? null : false, note: WHY[r.status] || `The provider answered with error ${r.status}`, refused, twin: twin && `${byId(twin.provider).name} answers with the same model instead` };
+  }
+
   const api = {
     'GET /api/state': async () => state(),
     'GET /api/models': async (q) => { const p = byId(q.get('provider')); if (!p) throw new Error('Unknown provider'); return { models: await listModels(p, cfg) }; },
@@ -242,7 +282,7 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
         const ok = p.local ? await localUp(p) : ready(p, cfg);
         const models = (ok ? await listModels(p, cfg) : p.models.slice()).filter((m) => modelAllowed(p, m));
         const health = {}; for (const m of models) { const s = healthOf({ provider: p.id, model: m }); if (s) health[m] = { state: s.state, ms: s.ms }; }
-        return { id: p.id, name: p.name, free: p.free, ready: ok, engine: p.engine || null, local: !!p.local, signup: p.signup, models: sortByHealth(p.id, models), health, probe: ok && !!p.probe, stale: ok && needsCheck(p, models) };
+        return { id: p.id, name: p.name, free: p.free, ready: ok, engine: p.engine || null, local: !!p.local, signup: p.signup, models: sortByHealth(p.id, models), community: models.filter(isCommunity), health, ...(p.engine === 'claude' ? { info: Object.fromEntries(claudePlan().map((m) => [m.id, m])) } : {}), probe: ok && !!p.probe, stale: ok && needsCheck(p, models) };
       }));
       return { groups };
     },
@@ -252,6 +292,28 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
       if (!p?.probe || !ready(p, cfg)) throw new Error('These models can not be checked');
       const list = await checkModels(p, cfg);
       return { ok: list.filter((m) => m.state === 'ok').length, total: list.length };
+    },
+    /** Everything worth testing, in the order it is used. The page asks for each one by its id, so results show as they come. */
+    'GET /api/test': async () => ({ items: await testList() }),
+    'POST /api/test': async (b) => { const t = (await testList()).find((x) => x.id === b.id); if (!t) throw new Error('Unknown test'); const at = Date.now(); const r = await runTest(t); return { ms: Date.now() - at, ...r }; },
+    'GET /api/claude': async () => ({ ...(await claudeStatus()), chats: !!cfg.brain?.claude, history: hasClaude() }),
+    /** One press: show its chats and give it the shared board. Signing in stays with the user. */
+    'POST /api/claude/connect': async () => {
+      const st = await claudeStatus();
+      if (!st.installed) throw new Error('Claude Code is not installed on this computer');
+      if (hasClaude()) { cfg = update((x) => { (x.brain ||= {}).claude = true; }); for (const c of chats.values()) c.cfg = cfg; follow(); }
+      const board = st.board || (st.signedIn && await linkBoard(path.join(UI, '..', 'bin', 'conduit.js')));
+      return { ...st, board, chats: !!cfg.brain?.claude, history: hasClaude() };
+    },
+    /** Carry on with a Claude Code chat inside Conduit, as a copy, so a window that still has it open is not disturbed. */
+    'POST /api/claude/continue': async (b) => {
+      const id = String(b.id || ''); if (!/^claude-[\w-]{1,80}$/.test(id) || !cfg.brain?.claude) throw new Error('That chat is gone');
+      const c = await recall(project, id, { claude: true });
+      if (realPath(c.folder || '').toLowerCase() !== realPath(project).toLowerCase()) throw new Error(`That chat belongs to another folder: ${plain(c.folder)}`);
+      const a = await newChat({ route: [{ provider: 'claude', model: 'default' }, ...(await defaultRoute(cfg)).filter((r) => r.provider !== 'claude')] });
+      a.title = c.title; if (c.first) a.messages.push({ role: 'user', content: c.first }); if (c.last) a.messages.push({ role: 'assistant', content: c.last, via: { provider: 'claude', model: 'default' } });
+      a.engineSession = { claude: id.slice(7) }; a.engineSeen = { claude: a.messages.length }; a.fork = true; a.save(); broadcast('chats', chatList());
+      return { id: a.id };
     },
     'GET /api/files': async (q) => {
       const dir = inProject(q.get('dir') || '.');
@@ -372,7 +434,9 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
       if (chats.has(b.id)) return { id: b.id };
       const s = loadSession(b.id); if (!s) throw new Error('Conversation not found');
       const base = await defaultRoute(cfg);
-      wire(new Agent({ cwd: project, cfg, route: base.map((r) => ({ ...r })), mode: cfg.mode || 'ask', session: s }));
+      // A chat Claude was answering stays with Claude.
+      const route = s.via?.provider === 'claude' ? [s.via, ...base.filter((r) => r.provider !== 'claude')] : base;
+      wire(new Agent({ cwd: project, cfg, route: route.map((r) => ({ ...r })), mode: cfg.mode || 'ask', session: s }));
       return { id: b.id };
     },
     'POST /api/chat/history': async (b) => { const a = chatOf(b.id); return { messages: a.messages, route: routeView(a.route), mode: a.mode, busy: a.busy, via: a.via || null, title: a.title, usage: a.usage }; },
@@ -443,15 +507,17 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
     'POST /api/key': async (b) => {
       const p = byId(b.provider);
       if (!p || p.keyless) throw new Error('Unknown provider');
+      let before; // Read from the file, since the terminal app may have changed it.
       cfg = update((x) => {
-        x.keys ||= {};
+        x.keys ||= {}; before = x.keys[p.id];
         if (b.key) x.keys[p.id] = String(b.key).trim(); else delete x.keys[p.id];
         for (const [k, v] of Object.entries(b.extra || {})) if ((p.extraEnv || []).includes(k)) (x.extra ||= {})[k] = String(v).trim();
       });
       if (b.key) {
         const v = await verifyProvider(p, cfg, { timeout: 12_000 });
         if (!v.ok) {
-          cfg = update((x) => { delete x.keys?.[p.id]; });
+          // A key that was refused must not cost the user the one that worked.
+          cfg = update((x) => { if (before) x.keys[p.id] = before; else delete x.keys?.[p.id]; });
           throw new Error(`${p.name}: ${v.note}`);
         }
       }
@@ -481,7 +547,12 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
       return { ok: true, id };
     },
     'POST /api/hand/stop': async () => { crewCtl?.abort(); return { ok: true }; },
-    'GET /api/brain': async (q) => ({ ...(await brain(project, { claude: !!cfg.brain?.claude, q: String(q.get('q') || '').slice(0, 200) })), claude: { found: hasClaude(), on: !!cfg.brain?.claude } }),
+    'GET /api/brain': async (q) => {
+      const r = await brain(project, { claude: !!cfg.brain?.claude, q: String(q.get('q') || '').slice(0, 200) });
+      // Claude's copy of a chat that is open here is the same chat.
+      const own = new Set([...chats.values()].map((a) => 'claude-' + a.engineSession.claude)); r.chats = r.chats.filter((c) => !own.has(c.id));
+      return { ...r, claude: { found: hasClaude(), on: !!cfg.brain?.claude } };
+    },
     'GET /api/brain/map': async () => { const g = await git('ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.'); return search({ kind: 'map', root: project, list: g.code === 0 && g.out ? g.out.split('\0').slice(0, -1) : null }); },
     'GET /api/brain/chat': async (q) => recall(project, String(q.get('id')), { claude: !!cfg.brain?.claude }),
     'POST /api/brain/claude': async (b) => { cfg = update((x) => { (x.brain ||= {}).claude = b.on === true; }); for (const c of chats.values()) c.cfg = cfg; follow(); return { on: cfg.brain.claude }; },

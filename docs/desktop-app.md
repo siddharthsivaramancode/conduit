@@ -4,7 +4,7 @@
 
 ## Find your way
 
-The tabs on the left open Chats, Memory, Files, Find and Git. The middle holds the [Mind](team.md) and your open files, with the terminal below. Chat and Team are on the right. Three buttons at the top hide or show the side panel, the terminal and the chat. Drag the lines between panels to resize them; Conduit remembers the sizes.
+The tabs on the left open Chats, Files (with search inside files at the top) and Changes. The middle holds the [map](team.md) and your open files, with the terminal below. Chat and Team are on the right. Three buttons at the top hide or show the side panel, the terminal and the chat. Drag the lines between panels to resize them; Conduit remembers the sizes.
 
 | Keys | What it does |
 | --- | --- |
@@ -15,10 +15,18 @@ The tabs on the left open Chats, Memory, Files, Find and Git. The middle holds t
 | Ctrl+S, Ctrl+W, Ctrl+F | save, close the tab, find in the file |
 | Ctrl+` | terminal |
 | Ctrl+B, Ctrl+J | hide or show the side panel, the chat |
-| Ctrl+Shift+B | the Mind and your memory |
+| Ctrl+Shift+B | the map and your chats |
 | Ctrl+K, Shift+Tab | models, mode |
 
 When Conduit edits a file you have open, the tab updates. If you have unsaved changes there, they stay, and you choose which version to keep.
+
+## If a model does not work
+
+Open **Settings, Test everything** and press **Start**. It sends one short question to each model on your route and to each key, asks Claude Code once, and checks Git and the terminal. A model that does not answer is skipped. If the same model answers at another provider you have a key for, Conduit uses that one; `"sameModelElsewhere": false` in the config file turns this off.
+
+Pollinations checks your balance against the longest possible answer. When it is too small, Conduit asks again for a shorter answer. Models listed there under `community/` are run by other users: the names may not be true, and the host can read what you send.
+
+**Settings, Models & keys, Replace** swaps a key. If the new one is refused, the old one stays.
 
 ## Delete many things at once
 

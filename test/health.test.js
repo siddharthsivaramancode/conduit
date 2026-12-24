@@ -73,3 +73,17 @@ test('findings about test and local servers are not written down', async () => {
   await new Promise((r) => setTimeout(r, 400));
   assert.equal(fs.existsSync(path.join(process.env.CONDUIT_HOME, 'health.json')), false);
 });
+
+test('a dead model hands over to the same model at another provider, but never to a stranger', async () => {
+  const { plainName, twinOf } = await import('../src/health.js'), { listModels } = await import('../src/providers.js');
+  assert.equal(plainName('moonshotai/kimi-k3.1-pro'), plainName('kimi-k3.1-pro:free')); assert.equal(plainName('deepseek/deepseek-v4.1-flash-1017'), 'deepseek-v4.1-flash'); assert.equal(plainName('openrouter/free'), '');
+  const one = await provider('tw1', ['maker/twin-9-down'], { cloud: true }), two = await provider('tw2', ['community/x/twin-9-down', 'other/twin-9-down:free'], { cloud: true });
+  const far = await provider('tw3', ['community/x/twin-8-gone'], { cloud: true });
+  for (const f of [one, two, far]) await listModels(f.p, {});
+  const r = { provider: 'tw1', model: 'maker/twin-9-down' };
+  assert.deepEqual(twinOf(r, {}), { provider: 'tw2', model: 'other/twin-9-down:free' });
+  assert.equal(twinOf(r, { sameModelElsewhere: false }), null);
+  assert.equal(twinOf({ provider: 'tw1', model: 'maker/twin-8-gone' }, {}), null);
+  const said = []; await assert.rejects(ask([r], { onSwitch: (x) => said.push(x) })); assert.equal(said[0].to.provider, 'tw2');
+  for (const f of [one, two, far]) f.close();
+});

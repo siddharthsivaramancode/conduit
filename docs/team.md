@@ -1,16 +1,21 @@
-# The Mind, memory and the team
+# The map, your chats and the team
 
-**Mind** is the first tab in the desktop app (Ctrl Shift B).
+## Chats and Claude Code
 
-## Memory
+The **Chats** list holds your Conduit chats for this project. A ring is a Conduit chat and a square is a Claude Code chat. Search looks through what was said, not only titles, and also in chats from other folders.
 
-The **Memory** list on the left holds your Conduit chats. Press **Connect Claude Code** to add your Claude Code chats from this computer. Conduit reads them from `~/.claude/projects`, shows them in the app and sends them nowhere. Search looks through what was said, not only titles.
+Press **Connect Claude Code** below the list once. It does two things:
 
-Pick a chat to see how it started and ended. **Use in chat** puts a short version into the message box, where you can read and edit it. It goes to a model only when you press send.
+- It lists your Claude Code chats. Conduit reads them from `~/.claude/projects`, shows them in the app and sends them nowhere.
+- It adds Conduit to Claude Code's tools (`claude mcp add`), so Claude can read and write the team board. If it is already there, nothing changes.
+
+Then **New Claude chat** starts a chat that Claude Code answers, on your own Claude plan. You need [Claude Code](https://claude.com/claude-code) installed and signed in. Edits, commands and web requests go through Conduit's own prompts, and Plan mode only lets it read. You can also pick Opus, Sonnet or Haiku in the model menu. Conduit never puts Claude on a route by itself.
+
+Pick an old Claude chat to see how it started and ended. **Continue here** carries on with a copy of it. **Use as notes** puts a short version into the message box, where you can read and edit it. It goes to a model only when you press send.
 
 ## The map
 
-Each folder is a region and each file is a dot in it. Grey lines show which files import or mention each other. Coloured lines run from each chat to the files it read or changed; the thicker ones are changes. Click a file to open it, or a chat to read it. Scroll to zoom and drag to move.
+**Map** is the first tab (Ctrl Shift B). It lists the files your chats touched, newest first, and a wire runs from each chat to its files. A solid socket is a file that was changed, a hollow one was only read. Point at a chat or a file to light its wires. Folders no chat has touched are at the bottom.
 
 An open file also has a button that lists the chats that worked on it and the files connected to it.
 

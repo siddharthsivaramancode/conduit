@@ -46,6 +46,7 @@
     const saved = (() => { try { return JSON.parse(localStorage.getItem('conduit.layout') || '{}'); } catch { return {}; } })();
     const lay = { side: 'chats', sideOpen: true, view: 'split', sideW: 288, chatW: 450, termH: 220, term: false, talk: 'chat', ...saved };
     if (!['chat', 'split', 'code'].includes(lay.view)) lay.view = 'split';
+    if (!['chats', 'files', 'changes'].includes(lay.side)) lay.side = 'chats';
     lay.sideW = Math.max(270, lay.sideW);
     const store = () => { try { localStorage.setItem('conduit.layout', JSON.stringify(lay)); } catch {} };
     const narrow = () => innerWidth <= 980;
@@ -132,13 +133,14 @@
     function talk(name) { lay.talk = name; if (app.dataset.view === 'code') lay.view = innerWidth <= 760 ? 'chat' : 'split'; applyLayout(); }
     /** Open a side panel. The button of the open panel closes it. */
     function side(name, toggle) {
+      const find = name === 'search'; if (find) name = 'files';
       const shown = narrow() ? app.classList.contains('side-open') : lay.sideOpen;
       if (toggle && shown && lay.side === name) { lay.sideOpen = false; app.classList.remove('side-open'); return applyLayout(); }
       lay.side = name; lay.sideOpen = true; if (narrow()) app.classList.add('side-open');
       applyLayout();
       if (name === 'files') loadTree();
       if (name === 'changes') loadGit();
-      if (name === 'search') { const i = $('#find-q'); i.focus(); i.select(); }
+      if (find) { const i = $('#find-q'); i.focus(); i.select(); }
     }
     function toggleSide() {
       if (narrow()) app.classList.toggle('side-open'); else lay.sideOpen = !lay.sideOpen;
@@ -166,7 +168,7 @@
     function renderTabs() {
       const bar = $('#tabs-bar'); bar.replaceChildren();
       for (const t of tabs) {
-        if (t === mind) { const m = h('div', 'tab mind-tab' + (t === active ? ' on' : '')), b = h('button', 'tab-open', '<svg viewBox="0 0 20 20"><circle cx="5" cy="6" r="2"/><circle cx="14.5" cy="5" r="2"/><circle cx="11" cy="14.5" r="2.4"/><path d="M7 6l5.5-.7M6 7.8l3.8 4.8M14 7l-2 5"/></svg><span>Mind</span>'); b.type = 'button'; b.title = 'The map of this project'; b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', t === active); b.onclick = () => show(t); m.append(b); bar.append(m); continue; }
+        if (t === mind) { const m = h('div', 'tab mind-tab' + (t === active ? ' on' : '')), b = h('button', 'tab-open', '<svg viewBox="0 0 20 20"><circle cx="5" cy="6" r="2"/><circle cx="14.5" cy="5" r="2"/><circle cx="11" cy="14.5" r="2.4"/><path d="M7 6l5.5-.7M6 7.8l3.8 4.8M14 7l-2 5"/></svg><span>Map</span>'); b.type = 'button'; b.title = 'The map of this project'; b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', t === active); b.onclick = () => show(t); m.append(b); bar.append(m); continue; }
         const el = h('div', 'tab' + (t === active ? ' on' : '') + (t.dirty ? ' dirty' : ''));
         const b = h('button', 'tab-open'); b.type = 'button'; b.title = t.path; b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', t === active);
         b.innerHTML = `${t.kind === 'diff' ? '<span class="tab-kind">diff</span>' : ''}<span>${esc(base(t.path))}</span>`;
@@ -511,6 +513,7 @@
     const flags = { matchCase: false, regex: false };
     async function runFind() {
       const q = $('#find-q').value, box = $('#find-out'), no = ++findNo;
+      box.hidden = !q; $('#tree').hidden = $('#files-row').hidden = !!q; // results stand where the tree was
       if (!q) { box.replaceChildren(); return; }
       let r; try { r = await api('/api/search', { q, ...flags }); } catch (e) { if (no === findNo) box.replaceChildren(h('div', 'mp-empty', esc(e.message))); return; }
       if (no !== findNo) return;
@@ -568,12 +571,12 @@
       }, now ? 0 : 400);
     }
     function status() {
-      $('#st-branch').hidden = !git.repo; $('#st-branch').textContent = git.repo ? `${git.branch}${git.files.length ? `, ${git.files.length} changed` : ''}` : '';
+      $('#st-branch').hidden = !git.repo; $('#st-branch').firstChild.textContent = git.repo ? `${git.branch}${git.files.length ? `, ${git.files.length} changed` : ''}` : '';
       $('#st-pos').textContent = active?.where && !active.el.hidden && app.dataset.view !== 'chat' ? active.where() : '';
     }
     /** Another project was opened. Returns false when the user wants to keep an unsaved file. */
     const closeAll = () => closeMany(tabs.slice());
-    function reset() { dirs.clear(); open.clear(); files.stop(); picks.stop(); cursor = null; $('#find-q').value = ''; $('#find-out').replaceChildren(); refresh(true); }
+    function reset() { dirs.clear(); open.clear(); files.stop(); picks.stop(); cursor = null; $('#find-q').value = ''; runFind(); refresh(true); }
 
     // ---------- wiring up ----------
     function keys(e) {
@@ -582,7 +585,7 @@
       const hit = (fn) => { e.preventDefault(); fn(); return true; };
       if (e.shiftKey && k === 'f') return hit(() => side('search'));
       if (e.shiftKey && k === 'e') return hit(() => side('files'));
-      if (e.shiftKey && k === 'b') return hit(() => { side('brain'); show(mind); });
+      if (e.shiftKey && k === 'b') return hit(() => { side('chats'); show(mind); });
       if (e.shiftKey && k === 'g') return hit(() => side('changes'));
       if (e.key === '`' || e.code === 'Backquote') return hit(() => terminal());
       if (e.shiftKey) return false;

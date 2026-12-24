@@ -44,7 +44,7 @@
   const S = {
     st: null, chats: [], current: null, views: new Map(), catalog: null, catalogAt: 0,
     draft: { route: [], mode: 'ask' }, unread: new Set(), crew: new Map(),
-    chatQuery: '', histIdx: -1, histDraft: '', palHl: 0, palCmds: [], palShown: [],
+    unfold: new Set(), chatQuery: '', histIdx: -1, histDraft: '', palHl: 0, palCmds: [], palShown: [],
   };
 
   // ---------- server ----------
@@ -64,19 +64,25 @@
   }
 
   // ---------- names ----------
-  const shortModel = (m) => String(m || '').split('/').pop().replace(/:free$/, '').replace(/-free$/, '');
+  /** What Claude Code says about one of its models: name, note, effort levels. */
+  const claudeInfo = (m) => S.catalog?.find((g) => g.id === 'claude')?.info?.[m];
+  const EFFORT = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
+  const plainRoute = (route) => route.map(({ provider, model, effort }) => ({ provider, model, ...(effort ? { effort } : {}) }));
+  const shortModel = (m) => m === 'default' ? 'Claude Code' : /^(opus|sonnet|haiku|fable)$/.test(m) || claudeInfo(m) ? claudeInfo(m)?.name || m[0].toUpperCase() + m.slice(1) : String(m || '').split('/').pop().replace(/:free$/, '').replace(/-free$/, '');
   const provName = (id) => S.st?.providers.find((p) => p.id === id)?.name || id;
   const wireOf = (id) => S.st?.providers.find((p) => p.id === id)?.wire || '#eeeeee';
   /** What Conduit found out about a model: { state: ok, slow, down or gone, ms }. */
   const healthOf = (provider, model) => S.catalog?.find((g) => g.id === provider)?.health?.[model];
-  const BAD = { slow: 'too slow right now', down: 'having problems', gone: 'not on your account' };
-  const firstGood = (route) => route.find((r) => !BAD[healthOf(r.provider, r.model)?.state]) || route[0];
+  const BAD = { slow: 'too slow right now', down: 'having problems', gone: 'not on your account', credit: 'needs credit there' };
+  const firstGood = (route) => route.find((r) => r.twin || !BAD[healthOf(r.provider, r.model)?.state]) || route[0];
+  /** Why a model on the route will not answer itself. The same model elsewhere may stand in for it. */
+  const troubleOf = (r) => { const bad = BAD[healthOf(r.provider, r.model)?.state]; return !bad ? '' : r.twin ? `through ${provName(r.twin.provider)}` : bad; };
   const routeKey = (r) => `${r.provider}/${r.model}`;
   /** The route as rows for the wiring diagram: which model is live, and which were skipped and why. */
   function wireRows(max = 5) {
     const v = S.current ? view(S.current) : null, route = routeOf();
     const live = v?.via && route.some((r) => routeKey(r) === routeKey(v.via)) ? routeKey(v.via) : route[0] && routeKey(firstGood(route));
-    return route.slice(0, max).map((r) => ({ name: provName(r.provider), model: shortModel(r.model), wire: wireOf(r.provider), live: routeKey(r) === live, down: v?.down.get(routeKey(r)) || BAD[healthOf(r.provider, r.model)?.state] || '' }));
+    return route.slice(0, max).map((r) => ({ name: provName(r.provider), model: shortModel(r.model), wire: wireOf(r.provider), live: routeKey(r) === live, down: v?.down.get(routeKey(r)) || troubleOf(r), ok: !!r.twin }));
   }
   const routeOf = () => (S.current ? view(S.current).route : S.draft.route) || [];
   const modeOf = () => (S.current ? view(S.current).mode : S.draft.mode) || 'ask';
@@ -90,7 +96,7 @@
     onLayout() { closePops(); brain?.layout(); },
     trace: (p) => brain?.trace(p), onRecall: (id) => brain.recall(id),
   });
-  brain = window.createBrain({ $, h, esc, api, toast, ide, state: () => S.st, wireOf, openChat: (id) => selectChat(id), addToPrompt: (t) => { const i = $('#input'); i.value = t + i.value; autosize(); i.focus(); } });
+  brain = window.createBrain({ $, h, esc, api, toast, ide, state: () => S.st, wireOf, openChat: (id) => selectChat(id), onList: () => renderChats(), chatOf: (id) => S.chats.find((c) => c.id === id), rowOf: (id) => { const e = $(`#chat-list [data-id="${CSS.escape(id)}"]`); if (!e?.offsetParent) return null; const r = e.getBoundingClientRect(), l = $('#chat-list').getBoundingClientRect(), y = r.top + r.height / 2; return y > l.top && y < l.bottom ? e : null; }, addToPrompt: (t) => { const i = $('#input'); i.value = t + i.value; autosize(); i.focus(); } });
 
   // ---------- chat views ----------
   function view(id) {
@@ -225,6 +231,15 @@
     keepWorkingLast(v);
   }
 
+  /** Several models failing in a row is one event for the reader, so it stays one line. The reasons are in its tooltip. */
+  function switched(v, d) {
+    const t = v.turn || newTurn(v), last = [...t.root.querySelectorAll('.notice, .tool, .answer')].pop(), same = last && last === t.swap?.el;
+    const from = [...(same ? t.swap.from : []), ...(d.from ? [{ ...d.from, why: d.reason || 'problem' }] : [])], names = [...new Set(from.map((r) => shortModel(r.model)))];
+    const say = `${names.length ? `${names.length < 3 ? names.map((n) => `<b>${esc(n)}</b>`).join(' and ') : `<b>${esc(names[0])}</b> and ${names.length - 1} more`} could not answer${names.length === 1 ? `: ${esc(from.at(-1).why)}` : ''}. ` : ''}Now on <b>${esc(shortModel(d.to?.model))}</b> through ${esc(provName(d.to?.provider))}`;
+    if (same) last.lastChild.innerHTML = say; else notice(v, say);
+    const el = same ? last : [...t.root.querySelectorAll('.notice')].pop(); el.title = from.map((r) => `${shortModel(r.model)} on ${provName(r.provider)}: ${r.why}`).join('\n'); t.swap = { el, from };
+  }
+
   function permission(v, p) {
     const t = v.turn || newTurn(v);
     if (t.cur?.type === 'text') finishText(t.cur);
@@ -290,7 +305,7 @@
     setWorking(v, false);
     if (d?.usage) v.usage = { prompt: d.usage.prompt || 0, completion: d.usage.completion || 0 };
     const parts = [];
-    if (d?.via) parts.push(`${esc(shortModel(d.via.model))} <span>· ${esc(provName(d.via.provider))}</span>`);
+    if (d?.via) parts.push(esc(shortModel(d.via.model)) + (d.via.provider === 'claude' && d.via.model === 'default' ? '' : ` <span>· ${esc(provName(d.via.provider))}</span>`));
     const tok = (d?.usage?.prompt || 0) + (d?.usage?.completion || 0);
     if (tok) parts.push(`${fmtTokens(tok)} tokens`);
     if (!d?.history) parts.push(`${Math.max(1, Math.round((Date.now() - t.started) / 1000))}s`);
@@ -424,14 +439,12 @@
     }
     const route = S.draft.route || [];
     const first = route[0];
-    const starts = ['Explain this project', 'Find and fix a bug', 'Write tests for the main module', 'Review my last changes'];
+    const starts = ['Explain this project', 'Find and fix a bug', 'Review my last changes'];
     const setup = S.st && !S.st.providers.some((p) => p.ready && !p.local && !p.engine);
     hello.innerHTML = `
-      ${window.wordmark()}
-      ${first ? window.wiring(wireRows()) : '<p class="hello-sub">Pick a model to start. OpenCode\'s free models need no key.</p>'}
+      ${first ? `<p class="hello-sub">Your message goes to the lit one. If it can't answer, the next one takes over.</p>${window.wiring(wireRows())}` : '<p class="hello-sub">Pick a model to start. OpenCode\'s free models need no key.</p>'}
       ${setup ? '<p class="setup">No cloud keys yet. <button type="button" data-k>Add a free key</button> for NVIDIA NIM, OpenRouter, Groq, Gemini and more.</p>' : ''}
-      <div class="starts">${starts.map((t) => `<button type="button">${esc(t)}</button>`).join('')}</div>
-      <dl class="hints"><dt>@</dt><dd>add a file</dd><dt>ctrl k</dt><dd>models</dd><dt>shift tab</dt><dd>Ask, Auto, Plan</dd><dt>ctrl shift p</dt><dd>everything else</dd></dl>`;
+      <div class="starts">${starts.map((t) => `<button type="button">${esc(t)}</button>`).join('')}</div>`;
     hello.querySelectorAll('.starts button').forEach((b) => { b.onclick = () => { $('#input').value = b.textContent; autosize(); $('#input').focus(); }; });
     const k = $('[data-k]', hello); if (k) k.onclick = () => openSettings('keys');
     hello.hidden = false;
@@ -477,40 +490,66 @@
     const ul = $('#chat-list'), top = ul.scrollTop;
     if (ul.querySelector('.rename')) return;
     ul.replaceChildren();
-    const q = (S.chatQuery || '').trim().toLowerCase();
-    const list = S.chats.filter((c) => !q || String(c.title || 'New chat').toLowerCase().includes(q)).sort((a, b) => (b.updated || Date.now()) - (a.updated || Date.now()));
-    const order = list.map((c) => c.id); picker.keep(order);
-    if (!list.length) ul.append(h('li', 'none', S.chats.length ? 'No chat matches that' : 'No chats yet'));
+    const q = (S.chatQuery || '').trim().toLowerCase(), known = new Map(brain.chats.map((c) => [c.id, c]));
+    const rows = S.chats.filter((c) => !q || known.has(c.id) || String(c.title || 'New chat').toLowerCase().includes(q))
+      .map((c) => ({ ...c, chat: c, updated: known.get(c.id)?.updated || c.updated || Date.now(), wire: known.has(c.id) ? brain.colour(known.get(c.id)) : c.via ? wireOf(c.via.provider) : '#c4c4c4' }));
+    const mine = new Set(rows.map((c) => c.id));
+    // Claude Code's own chats, and on a search the Conduit chats of other folders, can be read but not deleted here.
+    for (const c of brain.chats) if (!mine.has(c.id)) rows.push({ ...c, read: true, wire: brain.colour(c) });
+    const list = rows.sort((a, b) => b.updated - a.updated).slice(0, 400), order = list.filter((c) => !c.read).map((c) => c.id); picker.keep(order);
+    if (!list.length && !brain.more) ul.append(h('li', 'none', !brain.loaded ? 'Reading your chats' : q ? 'No chat mentions that' : 'No chats yet. Ask for something on the right.'));
     let group = '';
     for (const c of list) {
-      const g = dayGroup(c.updated || Date.now());
+      const g = dayGroup(c.updated);
       if (g !== group) { group = g; ul.append(h('li', 'day', g)); }
-      const sel = picker.set.has(c.id);
-      const li = h('li', 'chat-row' + (sel ? ' sel' : ''));
-      const v = S.views.get(c.id);
-      const busy = v ? v.busy : c.busy;
-      const b = h('button', 'chat-item' + (c.id === S.current ? ' on' : ''), `${picker.on ? '<i class="tick"></i>' : ''}<span class="t">${esc(c.title || 'New chat')}</span>${busy ? '<span class="spin"></span>' : S.unread.has(c.id) ? '<span class="unread"></span>' : ''}`);
-      b.type = 'button'; b.title = c.title || ''; if (picker.on) b.setAttribute('aria-pressed', sel);
-      b.onclick = (e) => { if (!picker.click(e, c.id, order)) selectChat(c.id).catch((x) => toast(x.message)); };
+      const sel = picker.set.has(c.id), v = S.views.get(c.id), busy = v ? v.busy : c.busy;
+      const li = h('li', 'chat-row' + (sel ? ' sel' : '')); li.dataset.id = c.id; li.style.setProperty('--w', c.wire);
+      li.onmouseenter = () => brain.light(c.id); li.onmouseleave = () => brain.light(null);
+      const b = h('button', 'chat-item' + (c.id === (brain.picked || S.current) ? ' on' : ''), `${picker.on && !c.read ? '<i class="tick"></i>' : `<i class="src ${c.source === 'claude' ? 'claude' : ''}"></i>`}<span class="t">${esc(c.title || 'New chat')}</span>${busy ? '<span class="spin"></span>' : S.unread.has(c.id) ? '<span class="unread"></span>' : `<span class="m">${esc(brain.ago(c.updated))}</span>`}`);
+      b.type = 'button'; b.title = `${c.title || 'New chat'}\n${c.source === 'claude' ? 'Claude Code' : 'Conduit'}${c.read && !c.here && c.folder ? `, ${c.folder}` : ''}`;
+      ul.append(li); li.append(b);
+      if (c.read) { b.disabled = picker.on; b.onclick = () => { ide.showMind(); brain.pick(c.id); }; continue; }
+      if (picker.on) b.setAttribute('aria-pressed', sel);
+      b.onclick = (e) => { if (!picker.click(e, c.id, order)) { if (brain.picked) brain.pick(brain.picked); selectChat(c.id).catch((x) => toast(x.message)); } };
       b.onkeydown = (e) => { if (e.key === 'Delete') { e.preventDefault(); deleteChats(picker.set.size ? [...picker.set] : [c.id]); } else if (e.key === 'Escape' && picker.on) { e.stopPropagation(); picker.stop(); } };
       li.oncontextmenu = (e) => {
         const many = picker.set.size > 1 && sel ? [...picker.set] : [c.id];
-        ide.menu(e, [many.length === 1 && { label: 'Rename', run: () => startRename(li, c) }, { label: 'Select several', run: () => { picker.on = true; picker.set.add(c.id); picker.anchor = c.id; renderChats(); } }, '-', { label: many.length > 1 ? `Delete ${many.length} chats` : 'Delete', danger: true, run: () => deleteChats(many) }]);
+        ide.menu(e, [many.length === 1 && { label: 'Rename', run: () => startRename(li, c.chat) }, { label: 'Select several', run: () => { picker.on = true; picker.set.add(c.id); picker.anchor = c.id; renderChats(); } }, '-', { label: many.length > 1 ? `Delete ${many.length} chats` : 'Delete', danger: true, run: () => deleteChats(many) }]);
       };
-      li.append(b);
       if (!picker.on) {
         const acts = h('span', 'chat-acts');
         const ren = h('button', 'chat-act', ICON.edit); ren.type = 'button'; ren.title = 'Rename'; ren.setAttribute('aria-label', 'Rename chat');
         const del = h('button', 'chat-act', ICON.x); del.type = 'button'; del.title = 'Delete'; del.setAttribute('aria-label', 'Delete chat');
-        ren.onclick = (e) => { e.stopPropagation(); startRename(li, c); };
+        ren.onclick = (e) => { e.stopPropagation(); startRename(li, c.chat); };
         del.onclick = (e) => { e.stopPropagation(); deleteChats([c.id]); };
         acts.append(ren, del); li.append(acts);
       }
-      ul.append(li);
     }
+    if (brain.more) ul.append(h('li', 'none', `Reading ${brain.more} more`));
     $('#chats-pick').classList.toggle('on', picker.on); $('#chats-pick').disabled = !S.chats.length;
     ide.selBar($('#chats-sel'), picker, order, [{ label: `Delete ${picker.set.size || ''}`.trim(), kind: 'danger', run: () => deleteChats([...picker.set]) }]);
-    ul.scrollTop = top;
+    ul.scrollTop = top; brain.wake(); renderClaude();
+  }
+
+  // ---------- Claude Code ----------
+  async function loadClaude() { try { S.claude = await api('/api/claude'); } catch {} renderClaude(); }
+  /** One line under the chats: what is missing, or a way in. */
+  function renderClaude() {
+    const c = S.claude, box = $('#cc'); box.hidden = !c?.installed || picker.on; if (box.hidden) return;
+    const [say, label, run] = !c.signedIn ? ['Claude Code is not signed in. Run "claude" in a terminal, sign in, then check again.', 'Check again', loadClaude]
+      : c.chats && c.board ? ['', 'New Claude chat', claudeChat]
+        : ['Chat with Claude on your own plan. Connecting lists your Claude Code chats, which stay on this computer, and gives Claude the team board.', 'Connect Claude Code', connectClaude];
+    box.replaceChildren(); if (say) { const p = h('p'); p.textContent = say; box.append(p); }
+    const b = h('button', 'btn'); b.type = 'button'; b.append(h('i', 'src claude'), label); b.disabled = !!S.claudeBusy; b.onclick = run; box.append(b);
+  }
+  async function connectClaude() {
+    S.claudeBusy = true; renderClaude();
+    try { S.claude = await api('/api/claude/connect', {}); toast(!S.claude.signedIn ? 'Sign in first: run "claude" in a terminal' : S.claude.board ? 'Claude Code is connected' : 'Its chats are connected, but the team board could not be linked'); brain.load(); } catch (e) { toast(e.message); }
+    S.claudeBusy = false; renderClaude(); if ($('#settings').open) showTab('keys');
+  }
+  function claudeChat() {
+    if (S.claude && !S.claude.installed) return toast('Claude Code is not installed on this computer');
+    newChat(); setRoute([{ provider: 'claude', model: 'default' }, ...S.draft.route.filter((r) => r.provider !== 'claude')]); ide.talk('chat'); $('#input').focus();
   }
 
   function startRename(li, c) {
@@ -565,16 +604,13 @@
     const r = routeOf();
     // The model that is answering now, or the first one before anything was sent.
     const first = r.find((x) => v?.via && routeKey(x) === routeKey(v.via)) || firstGood(r);
-    const sideRoute = $('#side-route');
     const rows = wireRows();
     const hot = rows.find((x) => x.live)?.wire || '#eeeeee';
     document.documentElement.style.setProperty('--live', hot);
-    const picture = first ? window.wiring(rows, { small: true }) : 'No model picked';
-    if (sideRoute.dataset.now !== picture) { sideRoute.innerHTML = picture; sideRoute.dataset.now = picture; }
-    $('#model-label').textContent = first ? shortModel(first.model) : 'Pick a model';
+    $('#model-label').textContent = first ? shortModel(first.model) + (first.effort ? `, ${EFFORT[first.effort].toLowerCase()}` : '') : 'Pick a model';
     $('#model-btn').title = first ? `${first.model} on ${provName(first.provider)}${r.length > 1 ? `, ${r.length} models on the route` : ''} (Ctrl K)` : 'Pick a model (Ctrl K)';
     $('.mdot', $('#model-btn')).className = 'mdot' + (first && first.ready === false ? ' off' : '');
-    $('#st-model').textContent = `${MODES[mode][0]} mode${first ? `, ${shortModel(first.model)}` : ''}`;
+    brain.base(S.current); brain.busy(S.chats.filter((c) => S.views.get(c.id)?.busy ?? c.busy).map((c) => c.id));
     const usage = v ? v.usage : null;
     const total = usage ? (usage.prompt || 0) + (usage.completion || 0) : 0;
     const chip = $('#usage-chip');
@@ -590,9 +626,7 @@
     send.classList.toggle('stop', busy);
     send.title = busy ? 'Stop (Esc)' : 'Send (Enter)';
     send.disabled = !busy && !$('#input').value.trim();
-    $('#foot').textContent = first
-      ? `${MODES[mode][1]}. ${r.length > 1 ? `${r.length - 1} more model${r.length > 2 ? 's' : ''} standing by` : 'No model standing by'}.`
-      : 'Pick a model to start';
+    $('#foot').textContent = first ? MODES[mode][1] : 'Pick a model to start';
     const folder = S.st?.cwd || '';
     $('#folder-name').textContent = folder.split(/[\\/]/).filter(Boolean).pop() || folder;
     $('#folder-btn').title = `${folder}\nChange project folder`;
@@ -603,6 +637,14 @@
     const input = $('#input');
     const text = input.value.trim();
     if (!text) return;
+    const cmd = text.match(/^\/(model|effort)(?:\s+(.+))?$/i);
+    if (cmd) { // one at a time, in the order typed
+      input.value = ''; autosize(); if (!S.catalog) toast('Finding models…');
+      const mine = S.cmds = (S.cmds || Promise.resolve()).then(() => (cmd[1].toLowerCase() === 'model' ? modelByName(cmd[2] || '') : effortByName(cmd[2] || ''))).catch((e) => toast(e.message)).then(() => { if (S.cmds === mine) S.cmds = null; });
+      return mine;
+    }
+    // A message typed straight after "/model" goes to the model that was asked for.
+    if (S.cmds) { if (S.held) return; S.held = true; while (S.cmds) await S.cmds; S.held = false; if (input.value.trim() !== text) return; }
     if (!routeOf().length) { openModelPicker(); toast('Pick a model first'); return; }
     rememberPrompt(text); S.histIdx = -1; S.histDraft = '';
     let id = S.current;
@@ -685,7 +727,7 @@
         if (data.from) v.down.set(routeKey(data.from), data.reason || 'skipped');
         if (data.to) { v.via = data.to; v.down.delete(routeKey(data.to)); if (v.turn) paintHead(v.turn.root, v.via); }
         refreshChrome();
-        notice(v, `${data.from ? `<b>${esc(shortModel(data.from.model))}</b>: ${esc(data.reason || 'problem')}. ` : ''}Now on <b>${esc(shortModel(data.to?.model))}</b> on ${esc(provName(data.to?.provider))}`); break;
+        switched(v, data); break;
       case 'step': if (data?.via) { v.via = data.via; if (v.turn) paintHead(v.turn.root, v.via); refreshChrome(); } break;
       case 'usage': v.context = data?.context || 0; break;
       case 'done':
@@ -761,6 +803,35 @@
     S.catalog = c.groups; S.catalogAt = Date.now();
     return S.catalog;
   }
+  /** "/model opus" picks the closest name. Anything unclear opens the menu with that search. */
+  async function modelByName(name) {
+    const q = name.trim().toLowerCase();
+    if (q) {
+      try { await loadCatalog(); } catch (e) { return toast(e.message); }
+      const all = [...(S.catalog || [])].filter((g) => g.ready).sort((a, b) => (b.id === 'claude') - (a.id === 'claude')).flatMap((g) => g.models.filter((m) => !g.community?.includes(m) && !BAD[g.health?.[m]?.state]).map((m) => ({ provider: g.id, model: m, say: (g.info?.[m]?.name || m).toLowerCase() })));
+      const exact = all.find((x) => x.model.toLowerCase() === q || x.say === q), near = all.filter((x) => x.say.includes(q) || x.model.toLowerCase().includes(q)), hit = exact || (near.length === 1 ? near[0] : null);
+      if (hit) { if (await pickModel(hit)) toast(`Using ${shortModel(hit.model)}`); return; }
+    }
+    if ($('#model-pop').hidden) await openModelPicker();
+    $('#model-search').value = name.trim(); renderPicker();
+  }
+  function effortByName(name) {
+    const q = name.trim().toLowerCase(), k = Object.keys(EFFORT).find((e) => e === q || EFFORT[e].toLowerCase() === q), first = routeOf()[0];
+    if (first?.provider !== 'claude') return toast('Effort works with Claude models. Pick one first');
+    if (!k && !/^(usual|default|auto)$/.test(q)) return openModelPicker();
+    return setEffort(k || '');
+  }
+  /** Put a model first on the route. The one it replaces goes, the fallbacks stay. */
+  async function pickModel({ provider, model }) {
+    const now = routeOf(), same = (r) => r.provider === provider && r.model === model, rest = now.filter((r) => !same(r));
+    const effort = provider === 'claude' && now[0]?.provider === 'claude' && claudeInfo(model)?.efforts.includes(now[0].effort) ? now[0].effort : now.find(same)?.effort;
+    return setRoute([{ provider, model, ...(effort ? { effort } : {}) }, ...rest.slice(rest.length && now[0] && !same(now[0]) ? 1 : 0)]);
+  }
+  async function setEffort(effort) {
+    const [first, ...rest] = routeOf(); if (first?.provider !== 'claude') return;
+    if (effort && !((await loadCatalog().catch(() => null)) && claudeInfo(first.model)?.efforts.includes(effort))) return toast(`${shortModel(first.model)} has no ${EFFORT[effort].toLowerCase()} effort`);
+    return setRoute([{ provider: first.provider, model: first.model, ...(effort ? { effort } : {}) }, ...rest]);
+  }
   async function openModelPicker() {
     const pop = $('#model-pop');
     if (!pop.hidden) return closePops();
@@ -785,7 +856,7 @@
     S.checking = false; paint(); refreshChrome(); if (!S.current) showHello();
   }
 
-  const ORDER = ['opencode', 'nvidia', 'openrouter', 'gemini', 'groq', 'kilo', 'cloudflare', 'zai', 'pollinations', 'ollama', 'lmstudio'];
+  const ORDER = ['claude', 'opencode', 'nvidia', 'openrouter', 'gemini', 'groq', 'kilo', 'cloudflare', 'zai', 'pollinations', 'ollama', 'lmstudio'];
   function favList() { try { return new Set(JSON.parse(localStorage.getItem('conduit.favs') || '[]')); } catch { return new Set(); } }
   function toggleFav(key) {
     const f = favList();
@@ -799,12 +870,15 @@
     const out = [];
     // The route: main model, then fallbacks.
     if (route.length && !q) {
-      out.push(`<div class="mp-sec"><span class="name">Your route</span><span class="grow"></span><span>tries top to bottom</span></div><div class="route-list">`);
-      route.forEach((r, i) => {
-        out.push(`<div class="rrow"><span class="n">${i + 1}</span><span class="sdot" style="background:${r.ready === false ? '#555' : wireOf(r.provider)}"></span><span class="rp">${esc(provName(r.provider))}</span><span class="rm" title="${esc(r.model)}">${esc(shortModel(r.model))}</span>${BAD[healthOf(r.provider, r.model)?.state] ? `<span class="hw">${BAD[healthOf(r.provider, r.model).state]}</span>` : ''}
+      out.push(`<div class="mp-sec"><span class="name">Your route</span><span>tries top to bottom</span></div><div class="route-list">`);
+      const all = S.unfold.has('route') || route.length < 5;
+      route.slice(0, all ? 99 : 3).forEach((r, i) => {
+        out.push(`<div class="rrow"><span class="n">${i + 1}</span><span class="sdot" style="background:${r.ready === false ? '#555' : wireOf(r.provider)}"></span><span class="rp">${esc(provName(r.provider))}</span><span class="rm" title="${esc(r.model)}">${esc(shortModel(r.model))}</span>${/^community\//i.test(r.model) ? '<span class="hw">run by a stranger</span>' : troubleOf(r) ? `<span class="hw">${esc(troubleOf(r))}</span>` : ''}
           <span class="rc"><button class="icon-btn" type="button" data-up="${i}" title="Move up" ${i ? '' : 'disabled'}>${ICON.up}</button><button class="icon-btn" type="button" data-down="${i}" title="Move down" ${i < route.length - 1 ? '' : 'disabled'}>${ICON.down}</button><button class="icon-btn" type="button" data-rm="${i}" title="Remove">${ICON.x}</button></span></div>`);
       });
-      out.push('</div>');
+      out.push('</div>', route.length < 5 ? '' : `<button class="mp-more" type="button" data-unfold="route">${all ? 'Show fewer' : `${route.length - 3} more fallbacks`}</button>`);
+      const lv = route[0].provider === 'claude' ? claudeInfo(route[0].model)?.efforts || [] : [];
+      if (lv.length) out.push(`<div class="effort" role="group" aria-label="Effort"><span>Effort</span>${['', ...lv].map((e) => `<button type="button" data-effort="${e}" aria-pressed="${(route[0].effort || '') === e}">${e ? EFFORT[e] : 'Usual'}</button>`).join('')}</div>`);
     }
     const favs = favList();
     if (favs.size && !q) {
@@ -815,7 +889,7 @@
         const g = (S.catalog || []).find((x) => x.id === pid);
         if (!g || !g.ready || !g.models.includes(model)) continue;
         const inRoute = route.findIndex((r) => r.provider === pid && r.model === model);
-        rowsF.push(`<div class="mrow" data-p="${pid}" data-m="${esc(model)}"><span class="mn" title="${esc(model)}">${esc(model)}</span><span class="rp">${esc(g.name)}</span><span class="grow"></span>${inRoute === 0 ? `<span class="check">${ICON.check}</span>` : inRoute > 0 ? `<span class="badge">fallback ${inRoute}</span>` : '<button class="mini fb" type="button" data-fb>+ Fallback</button>'}<button class="mini star on" type="button" data-star title="Remove favorite">★</button></div>`);
+        rowsF.push(`<div class="mrow" data-p="${pid}" data-m="${esc(model)}"><span class="mn" title="${esc(model)}">${esc(g.info?.[model]?.name || model)}</span><span class="rp">${esc(g.name)}</span><span class="grow"></span>${inRoute === 0 ? `<span class="check">${ICON.check}</span>` : inRoute > 0 ? `<span class="badge">fallback ${inRoute}</span>` : '<button class="mini fb" type="button" data-fb>+ Fallback</button>'}<button class="mini star on" type="button" data-star title="Remove favorite">★</button></div>`);
       }
       if (rowsF.length) out.push(`<div class="mp-sec"><span class="name">Favorites</span><span class="grow"></span></div>${rowsF.join('')}`);
     }
@@ -824,42 +898,38 @@
       const ia = ORDER.indexOf(a.id), ib = ORDER.indexOf(b.id);
       return (b.ready - a.ready) || ((ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib));
     });
-    let rows = 0;
+    let rows = 0; const missing = [], strangers = [];
+    const row = (g, m) => {
+      const at = route.findIndex((r) => r.provider === g.id && r.model === m), hs = g.health?.[m], bad = BAD[hs?.state], info = g.info?.[m], label = info?.name || m; rows++;
+      return `<div class="mrow${bad ? ' bad' : ''}" data-p="${g.id}" data-m="${esc(m)}"><span class="mn${info ? ' said' : ''}" title="${esc(m)}">${esc(label)}${info?.note ? `<small>${esc(info.note)}</small>` : ''}</span>${bad ? `<span class="hw">${bad}</span>` : hs?.ms ? `<span class="hs">${hs.ms < 950 ? 'fast' : `${Math.round(hs.ms / 1000)}s`}</span>` : ''}${at === 0 ? `<span class="check">${ICON.check}</span>` : at > 0 ? `<span class="badge">fallback ${at}</span>` : '<button class="mini fb" type="button" data-fb>+ Fallback</button>'}<button class="mini star${favs.has(g.id + '\u0000' + m) ? ' on' : ''}" type="button" data-star title="Favorite">★</button></div>`;
+    };
+    /** A few rows, and the rest behind one line, so the menu stays short enough to read. */
+    const fold = (key, list, n, say, g) => (!list.length ? '' : list.slice(0, S.unfold.has(key) || q ? 400 : n).map((x) => row(x.g || g, x.m || x)).join('') + (list.length > n && !q ? `<button class="mp-more" type="button" data-unfold="${key}">${S.unfold.has(key) ? 'Show fewer' : say(list.length - n)}</button>` : ''));
     for (const g of groups) {
-      const p = prov.get(g.id) || {};
-      let models = g.models || [];
-      const nameHit = !q || g.name.toLowerCase().includes(q) || g.id.includes(q);
-      if (q && !nameHit) models = models.filter((m) => m.toLowerCase().includes(q));
-      if (q && !models.length && !nameHit) continue;
-      const badge = g.engine ? (g.ready ? '<span class="badge free">Free · no key</span>' : '<span class="badge">Not installed</span>')
-        : g.local ? (g.ready ? '<span class="badge free">Local</span>' : '<span class="badge">Not running</span>')
-          : g.ready ? '<span class="badge free">Ready</span>' : '<span class="badge key">Needs a free key</span>';
-      out.push(`<div class="mp-sec"><span class="name">${esc(g.name)}</span>${g.probe && S.checking ? '<span class="spin"></span><span>Trying each one, up to a minute</span>' : g.probe && Object.keys(g.health).length ? `<span>${Object.values(g.health).filter((x) => x.state === 'ok').length} of ${g.models.length} answer</span>` : badge}<span class="grow"></span>${g.probe && !S.checking ? '<button class="mini" type="button" data-check>Check again</button>' : ''}</div>`);
-      if (!g.ready && !g.engine && !g.local && !p.keyless) {
-        out.push(`<div class="keyline" data-prov="${g.id}"><input type="password" placeholder="Paste your ${esc(g.name)} key" autocomplete="off" spellcheck="false">${(p.extraEnv || []).map((x) => `<input data-extra="${x}" placeholder="${x}" autocomplete="off" spellcheck="false">`).join('')}<button class="btn" type="button" data-savekey>Save</button>${g.signup ? `<a class="mini" href="${esc(g.signup)}" target="_blank" rel="noreferrer" style="align-self:center;text-decoration:none">Get one</a>` : ''}</div>`);
-      }
-      if (!g.ready && (g.engine || g.local)) {
-        out.push(`<div class="mrow locked"><span class="mn">${g.engine ? 'Install OpenCode to use its free models' : `Start ${esc(g.name)} to use local models`}</span>${g.signup ? `<a class="mini" href="${esc(g.signup)}" target="_blank" rel="noreferrer" style="text-decoration:none">Get it</a>` : ''}</div>`);
-        continue;
-      }
-      const shown = q ? models : models.slice(0, g.id === 'openrouter' || g.id === 'nvidia' ? 40 : 30);
-      let brokeShown = false;
-      for (const m of shown) {
-        const inRoute = route.findIndex((r) => r.provider === g.id && r.model === m);
-        const free = /:free$|-free$/.test(m) || g.engine || g.local;
-        const hs = g.health?.[m], bad = BAD[hs?.state];
-        if (bad && !brokeShown) { brokeShown = true; out.push('<div class="mp-broke">Listed by the provider, but not working for you now</div>'); }
-        out.push(`<div class="mrow${g.ready ? '' : ' locked'}${bad ? ' bad' : ''}" data-p="${g.id}" data-m="${esc(m)}" ${g.ready ? '' : 'title="Add a key first"'}><span class="mn" title="${esc(m)}">${esc(m)}</span>${bad ? `<span class="hw">${bad}</span>` : hs?.ms ? `<span class="hs">${hs.ms < 950 ? 'fast' : `${Math.round(hs.ms / 1000)}s`}</span>` : free && !g.local ? '<span class="badge free">free</span>' : ''}${inRoute === 0 ? `<span class="check">${ICON.check}</span>` : inRoute > 0 ? `<span class="badge">fallback ${inRoute}</span>` : g.ready ? '<button class="mini fb" type="button" data-fb>+ Fallback</button>' : ''}${g.ready ? `<button class="mini star${favs.has(g.id + '\u0000' + m) ? ' on' : ''}" type="button" data-star title="Favorite">★</button>` : ''}</div>`);
-        rows++;
-      }
-      if (!q && models.length > shown.length) out.push(`<div class="mrow locked"><span class="mn">${models.length - shown.length} more, search to find them</span></div>`);
+      const p = prov.get(g.id) || {}, nameHit = !q || g.name.toLowerCase().includes(q) || g.id.includes(q);
+      const models = (g.models || []).filter((m) => nameHit || m.toLowerCase().includes(q) || g.info?.[m]?.name.toLowerCase().includes(q));
+      if (!models.length && !nameHit) continue;
+      if (!g.ready) { missing.push([g, p]); continue; }
+      for (const m of models) if (g.community?.includes(m)) strangers.push({ g, m });
+      const own = models.filter((m) => !g.community?.includes(m)), good = own.filter((m) => !BAD[g.health?.[m]?.state]), broke = own.filter((m) => BAD[g.health?.[m]?.state]);
+      if (!own.length) continue;
+      const say = g.probe && S.checking ? 'Trying each one, up to a minute' : g.id === 'claude' ? 'uses your Claude plan' : g.local ? 'on this computer' : '';
+      out.push(`<div class="mp-sec"><span class="name">${esc(g.name)}</span>${g.probe && S.checking ? '<span class="spin"></span>' : ''}<span>${say}</span><span class="grow"></span>${g.probe && !S.checking ? '<button class="mini" type="button" data-check>Check again</button>' : ''}</div>`);
+      out.push(fold(g.id, good, g.info ? good.filter((m) => !g.info[m]?.old).length : 6, (n) => (g.info ? `${n} older` : `${n} more`), g), fold(g.id + '!', broke, 0, (n) => `${n} not answering right now`, g));
     }
+    if (strangers.length) out.push('<div class="mp-sec"><span class="name">Run by strangers</span><span>Pollinations users host these. The names may not be true, and the host can read what you send.</span></div>', fold('strangers', strangers, 0, (n) => `Show ${n}`));
+    if (missing.length) out.push('<div class="mp-sec"><span class="name">Not set up</span></div>');
+    for (const [g, p] of missing) out.push(g.engine || g.local
+      ? `<div class="mrow locked"><span class="mn">${esc(g.name)}, ${g.engine ? 'not installed' : 'not running'}</span>${g.signup ? `<a class="mini" href="${esc(g.signup)}" target="_blank" rel="noreferrer">Get it</a>` : ''}</div>`
+      : `<div class="keyline" data-prov="${g.id}"><input type="password" placeholder="Paste your ${esc(g.name)} key" autocomplete="off" spellcheck="false">${(p.extraEnv || []).map((x) => `<input data-extra="${x}" placeholder="${x}" autocomplete="off" spellcheck="false">`).join('')}<button class="btn" type="button" data-savekey>Save</button>${g.signup ? `<a class="mini" href="${esc(g.signup)}" target="_blank" rel="noreferrer">Get one</a>` : ''}</div>`);
     if (q && !rows && S.catalog) out.push(`<div class="mp-empty">No model matches “${esc(q)}”.</div>`);
     body.innerHTML = out.join('');
     $('#mp-note').textContent = S.current ? 'Changes apply to this chat' : 'Applies to the new chat';
     mpHl = -1;
 
     body.querySelectorAll('[data-check]').forEach((b) => { b.onclick = (e) => { e.stopPropagation(); checkModels(true); }; });
+    body.querySelectorAll('[data-unfold]').forEach((b) => { b.onclick = (e) => { e.stopPropagation(); const k = b.dataset.unfold, top = body.scrollTop; if (S.unfold.has(k)) S.unfold.delete(k); else S.unfold.add(k); renderPicker(); body.scrollTop = top; }; });
+    body.querySelectorAll('[data-effort]').forEach((b) => { b.onclick = async (e) => { e.stopPropagation(); await setEffort(b.dataset.effort); $(`[data-effort="${b.dataset.effort}"]`, body)?.focus(); }; });
     body.querySelectorAll('[data-up]').forEach((b) => { b.onclick = () => moveRoute(+b.dataset.up, -1); });
     body.querySelectorAll('[data-down]').forEach((b) => { b.onclick = () => moveRoute(+b.dataset.down, 1); });
     body.querySelectorAll('[data-rm]').forEach((b) => { b.onclick = () => { const r = routeOf().slice(); r.splice(+b.dataset.rm, 1); setRoute(r); }; });
@@ -868,9 +938,8 @@
         e.stopPropagation();
         if (e.target.closest('[data-star]')) { toggleFav(row.dataset.p + '\u0000' + row.dataset.m); renderPicker(); return; }
         const pick = { provider: row.dataset.p, model: row.dataset.m };
-        const rest = routeOf().filter((r) => !(r.provider === pick.provider && r.model === pick.model));
         if (e.target.closest('[data-fb]')) { setRoute([...routeOf(), pick]); return; }
-        setRoute([pick, ...rest.slice(rest.length && routeOf()[0] && !(routeOf()[0].provider === pick.provider && routeOf()[0].model === pick.model) ? 1 : 0)]);
+        pickModel(pick);
         closePops(); $('#input').focus();
       };
     });
@@ -898,19 +967,20 @@
     setRoute(r);
   }
   async function setRoute(route) {
-    const clean = route.map(({ provider, model }) => ({ provider, model }));
+    const clean = plainRoute(route);
     const readyOf = (p) => { const g = S.catalog?.find((x) => x.id === p); return g ? g.ready : true; };
     const withNames = clean.map((r) => ({ ...r, name: provName(r.provider), ready: readyOf(r.provider) }));
     if (S.current) {
       const v = view(S.current);
-      try { const res = await api('/api/chat/route', { id: S.current, route: clean }); v.route = res.route; } catch (e) { toast(e.message); return; }
+      try { const res = await api('/api/chat/route', { id: S.current, route: clean }); v.route = res.route; } catch (e) { toast(e.message); return false; }
     } else { S.draft.route = withNames; showHello(); }
     refreshChrome();
     if (!$('#model-pop').hidden) renderPicker();
+    return true;
   }
   async function useForNewChats() {
     try {
-      S.st = await api('/api/defaults', { route: routeOf().map(({ provider, model }) => ({ provider, model })) });
+      S.st = await api('/api/defaults', { route: plainRoute(routeOf()) });
       toast('New chats will start with this route');
     } catch (e) { toast(e.message); }
   }
@@ -982,12 +1052,13 @@
       const other = st.providers.filter((p) => p.local || p.engine);
       const row = (p) => {
         let action;
-        if (p.engine) action = `<span class="state">${p.ready ? 'Installed, no key needed' : 'Not installed'}</span>${p.ready ? '' : `<a href="${esc(p.signup)}" target="_blank" rel="noreferrer">Get it</a>`}`;
+        if (p.id === 'claude' && p.ready) action = `<span class="state">${!S.claude?.signedIn ? 'Not signed in' : S.claude.chats && S.claude.board ? 'Connected' : 'Installed'}</span>${S.claude?.chats ? '<button class="btn" type="button" data-cc="off">Stop listing its chats</button>' : '<button class="btn" type="button" data-cc="on">Connect</button>'}`;
+        else if (p.engine) action = `<span class="state">${p.ready ? 'Installed, no key needed' : 'Not installed'}</span>${p.ready ? '' : `<a href="${esc(p.signup)}" target="_blank" rel="noreferrer">Get it</a>`}`;
         else if (p.local) action = `<span class="state">${p.ready ? 'Running' : 'Not running'}</span>${p.ready ? '' : `<a href="${esc(p.signup)}" target="_blank" rel="noreferrer">Download</a>`}`;
         else if (p.keyless) action = '<span class="state">No key needed</span>';
         else if (p.fromEnv) action = '<span class="state">Key from environment</span>';
-        else if (p.ready) action = `<span class="state">Key saved</span><button class="btn" type="button" data-forget="${p.id}">Remove</button>`;
-        else action = `<input class="field" type="password" placeholder="API key" data-key="${p.id}" autocomplete="off" spellcheck="false">${(p.extraEnv || []).map((x) => `<input class="field" placeholder="${x}" data-extra-for="${p.id}" data-extra="${x}" autocomplete="off" spellcheck="false">`).join('')}<button class="btn" type="button" data-save="${p.id}">Save</button>${p.signup ? `<a href="${esc(p.signup)}" target="_blank" rel="noreferrer">Get a free key</a>` : ''}`;
+        else if (p.ready && S.replacing !== p.id) action = `<span class="state">Key saved</span><button class="btn" type="button" data-replace="${p.id}">Replace</button><button class="btn" type="button" data-forget="${p.id}">Remove</button>`;
+        else action = `<input class="field" type="password" placeholder="${p.ready ? 'New key' : 'API key'}" data-key="${p.id}" autocomplete="off" spellcheck="false">${(p.extraEnv || []).map((x) => `<input class="field" placeholder="${x}" data-extra-for="${p.id}" data-extra="${x}" autocomplete="off" spellcheck="false">`).join('')}<button class="btn" type="button" data-save="${p.id}">Save</button>${p.signup ? `<a href="${esc(p.signup)}" target="_blank" rel="noreferrer">${p.ready ? 'Get another key' : 'Get a free key'}</a>${p.ready ? `<button class="mini" type="button" data-keep>Cancel</button>` : ''}` : ''}`;
         return `<li class="${(p.extraEnv || []).length && !p.ready ? 'wide' : ''}"><span class="sdot ${p.ready ? 'ok' : ''}"></span><div><div class="pn">${esc(p.name)}</div><div class="pf">${esc(p.free || '')}</div></div><div class="pa">${action}</div></li>`;
       };
       body.innerHTML = `<h2>Models &amp; keys</h2><p class="muted">Keys stay on this computer, in ${esc(st.config)}. Every provider here has a free tier.</p>
@@ -997,13 +1068,19 @@
           const id = b.dataset.save;
           const key = $(`[data-key="${id}"]`, body).value.trim(); if (!key) return;
           const extra = {}; body.querySelectorAll(`[data-extra-for="${id}"]`).forEach((i) => { extra[i.dataset.extra] = i.value.trim(); });
-          try { S.st = await api('/api/key', { provider: id, key, extra }); S.catalog = null; toast(`${provName(id)} key saved`); showTab('keys'); showHelloIfNeeded(); } catch (e) { toast(e.message); }
+          try { S.st = await api('/api/key', { provider: id, key, extra }); S.catalog = null; S.replacing = null; toast(`${provName(id)} key saved`); showTab('keys'); showHelloIfNeeded(); } catch (e) { toast(e.message); }
         };
       });
+      const again = (id) => { S.replacing = id; const top = body.scrollTop; showTab('keys'); body.scrollTop = top; if (id) $(`[data-key="${id}"]`, body)?.focus(); };
+      body.querySelectorAll('[data-replace]').forEach((b) => { b.onclick = () => again(b.dataset.replace); });
+      body.querySelectorAll('[data-keep]').forEach((b) => { b.onclick = () => again(null); });
+      const cc = $('[data-cc]', body); if (cc) cc.onclick = async () => { if (cc.dataset.cc === 'on') return connectClaude(); try { await api('/api/brain/claude', { on: false }); await loadClaude(); brain.load(); showTab('keys'); } catch (e) { toast(e.message); } };
       body.querySelectorAll('[data-key]').forEach((i) => { i.onkeydown = (e) => { if (e.key === 'Enter') $(`[data-save="${i.dataset.key}"]`, body).click(); }; });
       body.querySelectorAll('[data-forget]').forEach((b) => {
         b.onclick = async () => { try { S.st = await api('/api/key', { provider: b.dataset.forget, key: '' }); S.catalog = null; showTab('keys'); } catch (e) { toast(e.message); } };
       });
+    } else if (tab === 'test') {
+      drawTests();
     } else if (tab === 'helper') {
       const cur = st.defaults.helper[0];
       body.innerHTML = `<h2>Helper model</h2><p class="muted">The main model can hand research to a helper running on a different model at the same time, for example Qwen 4 on NIM looking through the code while an OpenCode free model makes the edits. Helpers can only read.</p>
@@ -1043,6 +1120,40 @@
       };
     }
   }
+  // ---------- testing everything ----------
+  /** Every model on the route, every other key, Claude Code, Git and the terminal, a few at a time. Results show as they come. */
+  async function runTests() {
+    if (S.testing) return;
+    S.testing = true; S.tests = []; drawTests();
+    try {
+      S.tests = (await api('/api/test')).items; await loadCatalog().catch(() => {});
+      for (const g of S.catalog || []) if (g.probe) S.tests.push({ id: `scan:${g.id}`, group: 'Other keys', name: `All ${g.name} models`, on: 'up to a minute', wire: wireOf(g.id), scan: g.id });
+      drawTests();
+      const queue = S.tests.slice().sort((a, b) => !!b.scan - !!a.scan);
+      await Promise.all([1, 2, 3, 4].map(async () => {
+        for (let t; (t = queue.shift());) {
+          t.busy = true; drawTests();
+          try {
+            if (t.scan) { const r = await api('/api/models/check', { provider: t.scan }); t.r = { ok: r.ok > 0, note: `${r.ok} of ${r.total} answer right now` }; } else t.r = await api('/api/test', { id: t.id });
+          } catch (e) { t.r = { ok: false, note: e.message }; }
+          t.busy = false; drawTests();
+        }
+      }));
+      await loadCatalog(true); S.st = await api('/api/state'); if (!S.current) { S.draft.route = S.draft.route.map((r) => ({ ...r, twin: S.st.defaults.route.find((x) => routeKey(x) === routeKey(r))?.twin })); showHello(); } refreshChrome();
+    } catch (e) { toast(e.message); }
+    S.testing = false; drawTests();
+  }
+  function drawTests() {
+    const body = $('#tab-body'); if (!$('#settings').open || !$('#tabs [data-tab="test"]').classList.contains('on')) return;
+    const list = S.tests || [], done = list.filter((t) => t.r), good = done.filter((t) => t.r.ok).length, bad = done.filter((t) => t.r.ok === false), top = body.scrollTop;
+    const say = S.testing ? (list.length ? `${done.length} of ${list.length} tested` : 'Getting ready') : list.length ? (bad.length ? `${good} work, ${bad.length} ${bad.length === 1 ? 'does' : 'do'} not` : 'Everything that is set up works') : 'Sends one short question to each model on your route and to each key, asks Claude Code once, and checks Git and the terminal.';
+    let group = '';
+    body.innerHTML = `<h2>Test everything</h2><div class="t-top"><p role="status">${esc(say)}</p><button class="btn primary" type="button" id="test-go" ${S.testing ? 'disabled' : ''}>${list.length && !S.testing ? 'Test again' : S.testing ? 'Testing' : 'Start'}</button></div>
+      <ul class="t-list">${list.map((t) => { const head = t.group !== group ? `<li class="t-group">${esc(group = t.group)}</li>` : '', r = t.r; return `${head}<li class="t-row ${!r ? 'wait' : r.ok ? 'ok' : r.ok === null ? 'so' : 'no'}"><span class="t-mark">${t.busy ? '<i class="spin"></i>' : !r ? '' : r.ok ? ICON.check : r.ok === null ? ICON.swap : ICON.x}</span><span class="t-name">${esc(t.name)}<small>${esc(t.on || '')}</small></span><span class="t-note">${r ? esc([r.note, r.twin].filter(Boolean).join('. ')) : ''}</span>${r?.refused ? `<button class="mini" type="button" data-fix="${esc(t.provider)}">Replace key</button>` : `<span class="t-ms">${r?.ok && r.ms ? (r.ms < 950 ? 'fast' : `${Math.round(r.ms / 1000)}s`) : ''}</span>`}</li>`; }).join('')}</ul>`;
+    body.scrollTop = top; $('#test-go').onclick = runTests;
+    body.querySelectorAll('[data-fix]').forEach((b) => { b.onclick = () => { S.replacing = b.dataset.fix; showTab('keys'); const i = $(`[data-key="${b.dataset.fix}"]`, body); i?.scrollIntoView({ block: 'center' }); i?.focus(); }; });
+  }
+
   function showHelloIfNeeded() { if (!S.current) showHello(); }
 
   function handOff(agent) {
@@ -1132,8 +1243,10 @@
       { label: 'Change mode', hint: 'Shift Tab', run: () => { const k = Object.keys(MODES); setMode(k[(k.indexOf(modeOf()) + 1) % k.length]); } },
       { label: 'Open a file', hint: 'Ctrl P', run: () => openPalette('files') },
       { label: 'New file', hint: '', run: () => ide.newFile() },
-      { label: 'Mind: the map of this project', hint: 'Ctrl Shift B', run: () => ide.showMind() },
-      { label: 'Memory: everything you asked', hint: '', run: () => ide.side('brain') },
+      { label: 'Map of this project', hint: 'Ctrl Shift B', run: () => ide.showMind() },
+      { label: 'Search every chat', hint: '', run: () => { ide.side('chats'); $('#chat-search').focus(); } },
+      { label: 'Test everything', hint: '', run: () => { openSettings('test'); runTests(); } },
+      { label: 'New chat with Claude Code', hint: '', run: () => claudeChat() },
       { label: 'Team: give agents a job', hint: '', run: () => ide.talk('team') },
       { label: 'Check which models answer', hint: '', run: () => { openModelPicker(); checkModels(true); } },
       { label: 'Files', hint: 'Ctrl Shift E', run: () => ide.side('files') },
@@ -1143,7 +1256,7 @@
       { label: 'Select chats to delete', hint: '', run: () => { ide.side('chats'); picker.on = true; renderChats(); }, off: !S.chats.length },
       { label: 'Layout: chat only', hint: '', run: () => ide.setView('chat') },
       { label: 'Layout: everything', hint: '', run: () => ide.setView('split') },
-      { label: 'Layout: mind and code only', hint: 'Ctrl J', run: () => ide.setView('code') },
+      { label: 'Layout: map and code only', hint: 'Ctrl J', run: () => ide.setView('code') },
       { label: 'Show or hide the side panel', hint: 'Ctrl B', run: () => ide.toggleSide() },
       { label: 'Regenerate last answer', hint: '', run: () => v && regenerate(v), off: !v || v.busy },
       { label: 'Export this chat as Markdown', hint: '', run: () => exportChat(), off: !v },
@@ -1217,10 +1330,8 @@
     input.addEventListener('blur', () => setTimeout(() => { $('#mention-pop').hidden = true; }, 120));
     $('#mode-btn').onclick = openModeMenu;
     $('#model-btn').onclick = openModelPicker;
-    $('#st-model').onclick = openModelPicker;
     $('#scroll').addEventListener('scroll', updateJump, { passive: true });
     $('#jump').onclick = () => stick(true);
-    $('#mention-btn').onclick = () => { const i = $('#input'); const pos = i.selectionStart; const pre = i.value.slice(0, pos); i.value = pre + (pre && !/\s$/.test(pre) ? ' @' : '@') + i.value.slice(pos); i.focus(); const np = pos + (pre && !/\s$/.test(pre) ? 2 : 1); i.setSelectionRange(np, np); checkMention(); };
     $('#model-search').addEventListener('input', renderPicker);
     $('#model-search').addEventListener('keydown', pickerKeys);
     $('#mp-default').onclick = useForNewChats;
@@ -1231,9 +1342,9 @@
     $('#folder-btn').onclick = () => openSettings('project');
     $('#settings-close').onclick = () => $('#settings').close();
     document.querySelectorAll('#tabs [data-tab]').forEach((b) => { b.onclick = () => showTab(b.dataset.tab); });
-    $('#chat-search').addEventListener('input', (e) => { S.chatQuery = e.target.value; renderChats(); });
+    let typing; $('#chat-search').addEventListener('input', (e) => { S.chatQuery = e.target.value; renderChats(); clearTimeout(typing); typing = setTimeout(() => brain.search(e.target.value.trim()), 250); });
+    $('#chat-list').addEventListener('scroll', () => brain.wake(), { passive: true });
     $('#export-btn').onclick = exportChat;
-    $('#palette-btn').onclick = () => openPalette();
     const pin = $('#pal-input');
     pin.addEventListener('input', () => { S.palHl = 0; renderPalette(); });
     pin.addEventListener('keydown', (e) => {
@@ -1293,7 +1404,7 @@
     S.chats = S.st.chats;
     connect();
     newChat();
-    renderChats(); ide.refresh(true); brain.layout();
+    renderChats(); ide.refresh(true); brain.layout(); brain.load(); loadClaude();
     loadCatalog().then(() => { refreshChrome(); if (!S.current) showHello(); checkModels(); }).catch(() => {});
     setInterval(async () => { try { const st = await api('/api/state'); S.st = st; if (!S.current) showHello(); refreshChrome(); } catch {} }, 60_000);
   }
