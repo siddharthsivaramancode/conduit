@@ -69,57 +69,53 @@
   }
   $('#again').onclick = run;
 
-  // ---------- the map in the hero: graph.js is the same file the app uses ----------
-  const TEAM = [
-    { name: 'Claude Code', wire: '#EFE6D5', path: ['src/mcp.js', 'src/team.js', 'src/safe.js', 'src/tools.js', 'src/trash.js'] },
-    { name: 'gpt-oss', wire: '#FF8552', path: ['src/search-worker.js', 'src/search.js', 'src/brain.js', 'ui/graph.js', 'package.json'] },
-    { name: 'nemotron-3.5', wire: '#8CC63F', path: ['src/llm.js', 'src/health.js', 'src/providers.js', 'src/tui/app.js', 'src/server.js'] },
-  ];
-  const chat = (title, wire, files, claude) => ({ id: title, title, wire, source: claude ? 'claude' : 'conduit', updated: Date.now(), files: files.map((path, i) => ({ path, kind: i ? 'read' : 'edit' })) });
+  // ---------- the harness in the hero: a wire from each chat to the files it touched ----------
   const CHATS = [
-    chat('Skip models that never answer', '#8CC63F', ['src/health.js', 'src/llm.js', 'src/agent.js', 'test/health.test.js']), chat('Draw the map', '#EFE6D5', ['ui/graph.js', 'ui/brain.js', 'ui/app.css'], true),
-    chat('Let Claude use the board', '#EFE6D5', ['src/mcp.js', 'src/team.js', 'docs/claude-code.md'], true), chat('Stop risky commands', '#FF8552', ['src/safe.js', 'src/tools.js', 'test/security.test.js']),
-    chat('Terminal home screen', '#6AA5FF', ['src/tui/app.js', 'src/tui/brand.js']), chat('Search in its own thread', '#A493FF', ['src/search-worker.js', 'src/search.js']),
+    { title: 'Skip models that never answer', by: 'nemotron-3.5', wire: '#8CC63F', files: ['+src/health.js', '+src/llm.js', 'src/providers.js'] },
+    { title: 'Let Claude chat in the app', by: 'Claude Code', wire: '#EFE6D5', files: ['+src/engines/claude.js', '+src/agent.js', 'src/llm.js', 'ui/app.js'] },
+    { title: 'Stop risky commands', by: 'gpt-oss', wire: '#FF8552', files: ['+src/safe.js', '+test/security.test.js', 'src/agent.js'] },
+    { title: 'Search old chats', by: 'gemini-3-flash', wire: '#6AA5FF', files: ['+src/brain.js', 'ui/app.js'] },
+    { title: 'Draw the wires', by: 'Claude Code', wire: '#EFE6D5', files: ['+ui/loom.js', '+ui/app.js', 'src/brain.js'] },
   ];
-  // What the agents say is true of these files.
-  const FACT = {
-    'src/mcp.js': 'This is how Claude Code reads the board and posts on it.', 'src/team.js': 'Every project has one board, and every agent reads it first.', 'src/safe.js': 'Files that may hold keys and passwords are kept from the models.',
-    'src/tools.js': 'Each edit is shown as a diff before it is written.', 'src/trash.js': 'Deleted files go to a trash folder, so you can take it back.', 'src/search-worker.js': 'Search runs in its own thread, so a slow one can be stopped.',
-    'src/search.js': 'The map comes from here. It reads which files import each other.', 'src/brain.js': 'Old chats are read on your computer and sent nowhere.', 'ui/graph.js': 'You are looking at this file right now. It draws the map.',
-    'package.json': 'There are no runtime dependencies.', 'src/llm.js': 'If one model hits its limit, the next gets the whole task.', 'src/health.js': 'A model that does not answer moves to the back of the line.',
-    'src/providers.js': 'All the free providers and their addresses are listed here.', 'src/server.js': 'The app only listens on your own computer.', 'src/tui/app.js': 'The terminal version. It does the same work without a window.',
-  };
-  const hero = $('.hero'), pitch = $('.pitch'), cursors = $('#b-cursors');
-  const wide = () => innerWidth > 1080;
-  const map = createGraph({
-    box: hero, canvas: $('#hero-map'), page: true, onFile: send, onChat() {}, onMenu() {},
-    pad: () => { const o = hero.getBoundingClientRect(), h = $('h1').getBoundingClientRect(), a = $('.found').getBoundingClientRect(); return wide() ? { l: h.right - o.left + 70, r: 90, t: 50, b: 70 } : { l: innerWidth > 760 ? 90 : 52, r: 34, t: $('.acts').getBoundingClientRect().bottom - o.top + 44, b: o.bottom - a.top }; },
-    onMove(now) { cursors.classList.toggle('now', !!now); TEAM.forEach(glide); clearTimeout(settle); settle = setTimeout(() => cursors.classList.remove('now'), 120); },
+  const FILES = ['src/health.js', 'src/providers.js', 'src/llm.js', 'src/agent.js', 'src/engines/claude.js', 'src/safe.js', 'test/security.test.js', 'src/brain.js', 'ui/loom.js', 'ui/app.js'];
+  const hz = $('#harness'), hw = $('#h-wires'), hc = $('#h-chats'), hf = $('#h-files');
+  const H = { on: 0, file: '', held: false, timer: 0, seen: false };
+  CHATS.forEach((c, i) => {
+    c.links = c.files.map((f) => ({ path: f.replace('+', ''), edit: f[0] === '+' }));
+    const li = document.createElement('li'); li.innerHTML = '<button type="button"><b></b><i></i></button>'; const b = li.firstChild;
+    $('b', b).textContent = c.title; $('i', b).textContent = c.by; b.style.setProperty('--w', c.wire);
+    b.onclick = b.onmouseenter = b.onfocus = () => { H.held = true; H.file = ''; light(i); }; hc.append(li);
   });
-  let settle = 0, running = false;
-  TEAM.forEach((a, i) => { a.i = i; a.n = 0; a.at = ''; a.el = el('b-cur', '<svg viewBox="0 0 16 18"><path d="M1.5 1.5 14 9.2 8.3 10.6 5.4 16z"/></svg><span></span>'); a.el.lastChild.textContent = a.name; a.el.style.setProperty('--w', a.wire); cursors.append(a.el); });
-  function glide(a) { const s = a.at && map.spot(a.at); a.el.hidden = !s; if (s) a.el.style.transform = `translate(${Math.min(s.x + 7, hero.clientWidth - a.el.offsetWidth - 8)}px, ${s.y + 5}px)`; }
-  function visit(a, file) { const from = a.at; a.at = file; glide(a); map.fire(file, from, a.wire, false); }
-  function note(a, file) {
-    let text = FACT[file];
-    if (!text) { const t = map.trace(file), n = t.used.length, m = t.uses.length; text = n ? `${n} other file${n === 1 ? ' uses' : 's use'} this one.` : m ? `It uses ${m} other file${m === 1 ? '' : 's'}.` : 'Nothing else is connected to this file.'; }
-    const d = el('b-note', '<b></b><p><code></code> <span></span></p>'), list = $('#b-notes'); $('b', d).textContent = a.name; $('code', d).textContent = file; $('span', d).textContent = text;
-    d.style.setProperty('--w', a.wire); list.prepend(d); while (list.children.length > 2) list.lastChild.remove();
+  FILES.forEach((f) => {
+    const li = document.createElement('li'), at = f.lastIndexOf('/') + 1; li.innerHTML = '<button type="button"><s></s><span><i></i><b></b></span><em></em></button>'; const b = li.firstChild;
+    b.dataset.path = f; $('i', b).textContent = f.slice(0, at); $('b', b).textContent = f.slice(at);
+    b.onclick = b.onmouseenter = b.onfocus = () => { H.held = true; H.file = f; light(-1); }; hf.append(li);
+  });
+  hz.onmouseleave = () => { H.held = false; if (H.file) { const f = H.file; H.file = ''; light(CHATS.findIndex((c) => c.links.some((l) => l.path === f))); } turn(); };
+  hz.addEventListener('focusout', (e) => { if (!hz.contains(e.relatedTarget)) { H.held = false; turn(); } });
+  function light(i) { if (i === H.on && !H.file) return; H.on = i; wires(true); }
+  /** The wires take turns until someone points at one. */
+  function turn() { clearTimeout(H.timer); if (H.seen && !still.matches) H.timer = setTimeout(() => { if (!H.held) { light((H.on + 1) % CHATS.length); turn(); } }, 4200); }
+  function wires(run) {
+    const o = hz.getBoundingClientRect(), side = getComputedStyle(hz).display !== 'grid' || innerWidth <= 960, at = (e) => { const r = e.getBoundingClientRect(); return { l: r.left - o.left, r: r.right - o.left, y: r.top - o.top + r.height / 2 }; };
+    const files = new Map([...hf.children].map((li) => [li.firstChild.dataset.path, li.firstChild])), r = side ? 9 : 14;
+    const a = at($('s', hf)).l, z = at(hc.firstElementChild).r, gap = side ? 9 : Math.min(62, (a - z - 60) / CHATS.length);
+    const parts = CHATS.map((c, i) => {
+      const from = at(hc.children[i]), lane = side ? o.width - 5 - i * gap : a - 34 - i * gap, x0 = side ? at($('b', hc.children[i])).r + 12 : from.r;
+      return c.links.map((l) => {
+        const el = files.get(l.path), y = at(el).y, d = y - from.y, s = Math.sign(d), q = Math.min(r, Math.abs(d) / 2);
+        const end = side ? at($('span', el)).r + 26 : a, turnX = side ? lane - q : lane + q;
+        return { ...l, el, chat: i, wire: c.wire, d: Math.abs(d) < 2 ? `M${x0} ${from.y}H${end}` : `M${x0} ${from.y}H${lane - q}Q${lane} ${from.y} ${lane} ${from.y + s * q}V${y - s * q}Q${lane} ${y} ${turnX} ${y}H${end}` };
+      });
+    });
+    const all = parts.flat(), on = all.filter((w) => (H.file ? w.path === H.file : w.chat === H.on)), rest = all.filter((w) => !on.includes(w)), p = (w, cls, extra = '') => `<path class="${cls}" d="${w.d}" ${extra}/>`;
+    hw.setAttribute('width', o.width); hw.setAttribute('height', o.height);
+    hw.innerHTML = rest.map((w) => p(w, 'out')).join('') + rest.map((w) => p(w, 'in')).join('') + on.map((w) => p(w, 'gap')).join('') + on.map((w) => p(w, `lit${run && !still.matches ? ' run' : ''}`, `pathLength="1" stroke="${w.wire}"`)).join('');
+    [...hc.children].forEach((li, i) => li.firstChild.classList.toggle('on', on.some((w) => w.chat === i)));
+    for (const [path, b] of files) { const w = on.find((x) => x.path === path); b.classList.toggle('on', !!w); b.classList.toggle('edit', !!w?.edit); b.style.setProperty('--w', w ? w.wire : ''); $('em', b).textContent = w ? (w.edit ? 'edited' : 'read') : ''; }
   }
-  /** The visitor's click: the agent that has been free the longest goes there and says what it finds. */
-  function send(file) {
-    const a = TEAM.reduce((x, y) => ((y.sent || 0) < (x.sent || 0) ? y : x)); a.sent = performance.now(); clearTimeout(a.timer); visit(a, file);
-    a.timer = setTimeout(() => { note(a, file); a.timer = setTimeout(() => step(a), 3600); }, still.matches ? 0 : 1000);
-  }
-  function step(a) {
-    if (!running) return;
-    const file = a.path[a.n++ % a.path.length]; visit(a, file);
-    a.timer = setTimeout(() => { if (!running) return; note(a, file); a.timer = setTimeout(() => step(a), 6200); }, 1000);
-  }
-  map.size(); map.set({ ...window.CONDUIT_MAP, chats: CHATS });
-  TEAM.forEach((a) => { a.at = a.path[0]; glide(a); }); note(TEAM[1], 'ui/graph.js');
-  if (!still.matches) new IntersectionObserver(([e]) => { if (e.isIntersecting === running) return; running = e.isIntersecting; TEAM.forEach((a) => { clearTimeout(a.timer); if (running) a.timer = setTimeout(() => step(a), 1400 + a.i * 2400); }); }, { threshold: .1 }).observe(hero);
-  new ResizeObserver(() => map.size()).observe(hero); document.fonts?.ready.then(() => map.size());
+  new ResizeObserver(() => wires(false)).observe(hz); document.fonts?.ready.then(() => wires(false));
+  new IntersectionObserver(([e]) => { H.seen = e.isIntersecting; turn(); }, { threshold: .1 }).observe(hz);
 
   // ---------- the pipe ----------
   const svg = $('#pipes'), main = $('main'), start = $('#start'), segs = $$('.seg');
