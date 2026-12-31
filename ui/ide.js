@@ -78,8 +78,8 @@
       for (const it of items.filter(Boolean)) {
         if (it === '-') { m.append(h('hr')); continue; }
         if (it.title) { const p = h('p'); p.textContent = it.title; m.append(p); continue; }
-        const b = h('button', it.danger ? 'danger' : '', `<span>${esc(it.label)}</span>${it.key ? `<kbd>${esc(it.key)}</kbd>` : ''}`); b.type = 'button';
-        b.setAttribute('role', 'menuitem');
+        const b = h('button', it.danger ? 'danger' : '', `<span>${esc(it.label)}</span>${it.key ? `<kbd>${esc(it.key)}</kbd>` : ''}${it.note ? `<small>${esc(it.note)}</small>` : ''}`); b.type = 'button';
+        b.setAttribute('role', 'menuitem'); if (it.note) b.title = it.note;
         b.onclick = () => { closeMenu(); it.run(); };
         m.append(b);
       }

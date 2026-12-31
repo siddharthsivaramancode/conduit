@@ -4,11 +4,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fakeProvider } from './fake.js';
-import { PROVIDERS } from '../src/providers.js';
-import { Agent } from '../src/agent.js';
-import { textToolCalls } from '../src/llm.js';
 
 process.env.CONDUIT_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'cdt-home-'));
+// Loaded after the line above, so tests never write into the real settings folder.
+const { PROVIDERS } = await import('../src/providers.js');
+const { Agent } = await import('../src/agent.js');
+const { textToolCalls } = await import('../src/llm.js');
 
 function project() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sy-proj-'));

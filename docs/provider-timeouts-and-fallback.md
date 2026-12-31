@@ -26,12 +26,13 @@ CONDUIT_FIRST_TOKEN_TIMEOUT_MS=120000 CONDUIT_IDLE_TIMEOUT_MS=120000 conduit
 ## How a switch works
 
 1. The route tries models from top to bottom. Providers without a key or local server are skipped.
-2. Paid, unknown and non-chat models are filtered out (Kilo and OpenRouter are free-only; embeddings, speech, image/video, classifiers, live-only and tool-only models are hidden). Duplicate entries are removed.
-3. A switch can happen only before the current step has shown any answer text. If output is already on screen, the error is shown instead of switching mid-answer.
+2. Paid, unknown and non-chat models are filtered out (Kilo, OpenRouter, OpenCode, Z.ai and Gemini list free models only; on Pollinations, models marked paid-only are hidden; embeddings, speech, image/video, classifiers, live-only and tool-only models are hidden). Duplicate entries are removed.
+3. If a reply breaks off halfway, the unfinished text is dropped and the next model answers that step from the start. An empty reply also moves on.
 4. These errors move to the next model: network errors and timeouts (status 0 or 408), 401, 402, 403, 404, 413, 429, and any 5xx.
-5. A model that just failed goes to the back of the route for a while: 60 seconds after a rate limit (429), 5 minutes after other pass-on failures. Each step does not retry the same bad model first.
-6. The terminal and desktop apps show a notice with the reason: `rate limit`, `timeout`, `error N`, or `unreachable`.
-7. OpenCode engine models are also on the route. If OpenCode stops before showing output, the next model still gets a turn.
+5. When every model is at a short limit, Conduit waits up to 90 seconds for the first one to come back, at most three times. It does not wait for daily limits. `CONDUIT_LIMIT_WAIT_MS` changes the 90 seconds.
+6. A model that just failed goes to the back of the route for a while: 60 seconds after a rate limit (429), 5 minutes after other pass-on failures. Each step does not retry the same bad model first.
+7. The terminal and desktop apps show a notice with the reason: `rate limit`, `timeout`, `error N`, or `unreachable`.
+8. OpenCode engine models are also on the route. If OpenCode stops before showing output, the next model still gets a turn.
 
 ## Diagnostics and route controls
 

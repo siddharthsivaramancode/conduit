@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import { TOOLS, schemas, SHELL, badArgs } from './tools.js';
+import { TOOLS, schemas, SHELL, badArgs, fitEdit, readForEdit } from './tools.js';
 import { plain, reveal, mapStrings, safePath, isInside, isSecret, isGuarded, isRisky, realPath, childEnv, redact } from './safe.js';
 import { routed, ProviderError, switchReason } from './llm.js';
 import { runOpenCode } from './engines/opencode.js';
@@ -13,6 +13,8 @@ import { PROVIDERS, byId, ready, localUp, listModels, useCustom, pruneRoute, mod
 import { loadConfig, saveSession } from './config.js';
 
 const MAX_STEPS = 60;
+const MAX_KEEP = 10_000_000; // the biggest file kept for undo
+const CARRY_ON = 'Your reply was cut off. Carry on exactly where it stopped, without repeating anything.';
 const NOTES = ['CONDUIT.md', 'AGENTS.md', 'CLAUDE.md', '.cursorrules'];
 
 const HELPER_DESC = 'Start a helper agent on another model to research or plan something in parallel while you continue. It can read and search the project but not change it. Give it a complete, self-contained prompt. Several task calls in one reply run at the same time.';
@@ -36,6 +38,20 @@ How to work:
 - Never print or move secrets such as API keys and passwords. Never push, deploy or delete outside the project without the user asking.
 ${mode === 'plan' ? '- PLAN MODE: you can only read. Study the code and reply with a step-by-step plan; make no changes.\n' : ''}
 Environment: ${os.platform()} ${os.release()}, shell: ${SHELL.name}, project folder: ${cwd}, date: ${new Date().toISOString().slice(0, 10)}.${notes}`;
+}
+
+/** Give every tool call an answer and valid arguments. A chat that was stopped in between would be refused by strict providers. */
+export function mended(messages) {
+  const out = [];
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (m?.role === 'tool') continue; // taken along with its call below
+    if (!m?.tool_calls?.length) { if (m) out.push(m); continue; }
+    const answers = new Map();
+    for (let j = i + 1; messages[j]?.role === 'tool'; j++) answers.set(messages[j].tool_call_id, messages[j]);
+    out.push(m, ...m.tool_calls.map((c) => answers.get(c.id) || { role: 'tool', tool_call_id: c.id, content: 'Interrupted before this finished. Check what it changed before you run it again.' }));
+  }
+  return out;
 }
 
 /** Build a sensible route when the user has not picked one: local model first if running, then every provider with a key. */
@@ -72,7 +88,7 @@ export async function defaultRoute(cfg = loadConfig()) {
 
 /**
  * The agent loop. UIs listen for events and answer permission requests.
- * Events: text, think, tool (start), tool_output (live shell output), tool_done, permission, switch, step, done, error.
+ * Events: text, think, tool (start), tool_output (live shell output), tool_done, permission, answered, switch, wait, step, done, error.
  */
 export class Agent extends EventEmitter {
   constructor({ cwd = process.cwd(), cfg = loadConfig(), route, mode, session } = {}) {
@@ -87,7 +103,10 @@ export class Agent extends EventEmitter {
     this.pending = new Map();
     this.id = session?.id || randomUUID().slice(0, 8);
     this.title = session?.title || '';
-    this.messages = session?.messages || [];
+    this.messages = mended(session?.messages || []);
+    this.asking = new Map(); // questions still open, so a window that opens later can show them
+    this.turns = []; this.turn = null; // files as they were before each message, for undo
+    this.seen = new Map(); // file -> when it was last changed, as far as this chat knows
     this.usage = { prompt: session?.usage?.prompt || 0, completion: session?.usage?.completion || 0 };
     this.context = 0;
     // Claude Code keeps its own copy of a chat, so a saved chat can carry on where it was.
@@ -108,11 +127,13 @@ export class Agent extends EventEmitter {
     return new Promise((resolve) => {
       const id = randomUUID();
       this.pending.set(id, (answer) => {
-        this.pending.delete(id);
+        this.pending.delete(id); this.asking.delete(id); this.emit('answered', { id, answer });
         if (answer === 'always' && key) this.always.add(key);
         resolve(answer === 'yes' || answer === 'always' ? 'yes' : 'no');
       });
-      this.emit('permission', { id, ...req, always: key ? req.always : '' });
+      const ask = { id, ...req, always: key ? req.always : '' };
+      this.asking.set(id, mapStrings(ask, reveal));
+      this.emit('permission', ask);
     });
   }
   answer(id, answer) { this.pending.get(id)?.(answer); }
@@ -121,7 +142,7 @@ export class Agent extends EventEmitter {
    * Decide whether a request needs a question, for Conduit's own tools and for engines alike.
    * Outside files, files with secrets, files other programs obey, and commands that are hard to undo ask every time, even in Auto.
    */
-  async permit({ tool, kind, target, args = {}, paths = [], outside = false }) {
+  async permit({ tool, kind, target, args = {}, paths = [], outside = false, old }) {
     outside ||= paths.some((p) => !this.inside(p));
     let note = outside ? 'Outside this project' : '';
     if (!note && paths.some((p) => isSecret(p))) note = 'May hold passwords or keys';
@@ -138,7 +159,7 @@ export class Agent extends EventEmitter {
     }
     // Show where the path really leads when a link points somewhere else.
     const real = paths.map((p) => realPath(p)).filter((r, i) => r.toLowerCase() !== paths[i].toLowerCase());
-    return (await this.request({ tool, kind, target: real.length ? `${target}  (really ${real.join(', ')})` : target, args, outside, note, always }, key)) === 'yes';
+    return (await this.request({ tool, kind, target: real.length ? `${target}  (really ${real.join(', ')})` : target, args, old, outside, note, always }, key)) === 'yes';
   }
 
   /** Permission for an engine (OpenCode). Resolves to 'yes' or 'no'. */
@@ -147,14 +168,59 @@ export class Agent extends EventEmitter {
     let paths = [];
     // A path that cannot be understood is treated as outside, so it is always shown to the user.
     if (req.args?.path) { try { paths = [this.resolve(req.args.path)]; } catch { req = { ...req, outside: true }; } }
-    return (await this.permit({ ...req, paths })) ? 'yes' : 'no';
+    if (!(await this.permit({ ...req, paths, old: req.tool === 'write_file' ? this.current(paths[0]) : undefined }))) return 'no';
+    if (req.kind === 'write') paths.forEach((p) => this.keep(p));
+    return 'yes';
   }
 
   async allowed(name, tool, args) {
     if (this.mode === 'plan' && tool.kind !== 'read') return 'Plan mode is on, so nothing can be changed. Describe the change in your plan instead.';
     const paths = typeof args.path === 'string' ? [this.resolve(args.path)] : [];
-    const ok = await this.permit({ tool: name, kind: tool.kind, target: String(tool.target(args) ?? ''), args, paths });
+    const ok = await this.permit({ tool: name, kind: tool.kind, target: String(tool.target(args) ?? ''), args, paths, old: name === 'write_file' ? this.current(paths[0]) : undefined });
     return ok ? null : 'The user said no to this. Do not try it again in another way; ask what they want instead.';
+  }
+
+  /** What a file holds now, to show what replacing it would remove. Not for files with secrets, or very big ones. */
+  current(file) {
+    try { return file && !isSecret(file) && fs.statSync(file).size < 300_000 ? fs.readFileSync(file, 'utf8') : undefined; } catch { return undefined; }
+  }
+
+  // ---------- undo ----------
+  /** Keep a file as it is, before the first change to it in this turn. */
+  keep(file) {
+    if (!this.turn || this.turn.has(file)) return;
+    let before = null;
+    try { if (fs.statSync(file).size > MAX_KEEP) return; before = fs.readFileSync(file); } catch (e) { if (e.code !== 'ENOENT') return; }
+    this.turn.set(file, { before });
+  }
+  /** Close the turn. Says what it changed, and the number that undoes it. */
+  finishTurn() {
+    const files = [];
+    for (const [file, t] of this.turn || []) {
+      let after = null; try { after = fs.readFileSync(file); } catch {}
+      if (after === t.before || (after && t.before && after.equals(t.before))) continue;
+      files.push({ file, before: t.before, after });
+    }
+    this.turn = null;
+    if (!files.length) return {};
+    this.turns.push({ id: randomUUID(), files }); if (this.turns.length > 20) this.turns.shift();
+    return { turn: this.turns.at(-1).id, changed: files.map((f) => this.short(f.file)) };
+  }
+  short(file) { const r = path.relative(this.cwd, file); return r && !r.startsWith('..') && !path.isAbsolute(r) ? r.split(path.sep).join('/') : file; }
+  /** Put back every file one message changed, the last such message unless an id is given. A file that changed again since then is left alone. */
+  undoTurn(id) {
+    if (this.busy) throw new Error('Stop the chat first');
+    const at = id ? this.turns.findIndex((t) => t.id === id) : this.turns.length - 1, files = this.turns[at]?.files;
+    if (!files) throw new Error('Nothing to undo. Only changes made since the app was opened can be undone here.');
+    this.turns.splice(at, 1);
+    const undone = [], kept = [];
+    for (const { file, before, after } of files) {
+      let now = null; try { now = fs.readFileSync(file); } catch {}
+      if (!(now === after || (now && after && now.equals(after)))) { kept.push(this.short(file)); continue; }
+      try { if (before) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, before); } else fs.rmSync(file, { force: true }); undone.push(this.short(file)); this.seen.delete(file); } catch { kept.push(this.short(file)); }
+    }
+    if (undone.length) { this.messages.push({ role: 'user', auto: true, content: `(I undid your changes to ${undone.join(', ')}. ${undone.length === 1 ? 'It is' : 'They are'} back to how ${undone.length === 1 ? 'it was' : 'they were'} before.)` }); this.save(); }
+    return { undone, kept };
   }
 
   abort() {
@@ -172,7 +238,10 @@ export class Agent extends EventEmitter {
     const signal = this.controller.signal;
     if (!this.title) this.title = text.slice(0, 60);
     if (!this.route.length) this.route = await defaultRoute(this.cfg);
+    this.messages = mended(this.messages);
     this.messages.push({ role: 'user', content: text });
+    this.turn = new Map();
+    this.save(); // nothing is lost if the computer stops halfway
     let lastErr = null;
     try {
       if (!this.route.length) throw new Error('No model is set up yet. Pick one with /model, or add a free key with /key.');
@@ -210,7 +279,7 @@ export class Agent extends EventEmitter {
         const route = this.nativeFrom(i);
         if (lastErr) this.emit('switch', { from: lastErr.via, to: route[0], reason: switchReason(lastErr), error: lastErr.message });
         try {
-          await this.loop(route, signal);
+          await this.loop(route, signal, this.route.slice(i + 1).some((x) => { const q = byId(x.provider); return q?.engine && ready(q, this.cfg); }));
           lastErr = null;
           break;
         } catch (e) {
@@ -222,10 +291,11 @@ export class Agent extends EventEmitter {
         }
       }
       if (lastErr) throw lastErr;
-      this.emit('done', { via: this.via, usage: this.usage, aborted: signal.aborted });
+      this.emit('done', { via: this.via, usage: this.usage, aborted: signal.aborted, ...this.finishTurn() });
     } catch (e) {
-      if (signal.aborted) this.emit('done', { via: this.via, usage: this.usage, aborted: true });
-      else this.emit('error', e);
+      const turn = this.finishTurn();
+      if (signal.aborted) this.emit('done', { via: this.via, usage: this.usage, aborted: true, ...turn });
+      else { Object.assign(e, turn); this.emit('error', e); }
     } finally {
       this.busy = false;
       this.save();
@@ -236,7 +306,7 @@ export class Agent extends EventEmitter {
   async regen(text) {
     if (this.busy) throw new Error('Still working on the last message.');
     let i = this.messages.length - 1;
-    while (i >= 0 && this.messages[i].role !== 'user') i--;
+    while (i >= 0 && (this.messages[i].role !== 'user' || this.messages[i].auto)) i--;
     if (i < 0) throw new Error('Nothing to run again');
     const next = text === undefined ? String(this.messages[i].content ?? '') : String(text).trim();
     if (!next) throw new Error('Message is empty');
@@ -255,9 +325,10 @@ export class Agent extends EventEmitter {
     return `Earlier in this conversation:\n${recap}\n\nNow: ${text}`;
   }
 
-  async loop(route, signal) {
+  async loop(route, signal, engineNext = false) {
     const sys = { role: 'system', content: systemPrompt(this.cwd, this.mode, !!this.helperRoute()) };
-    let shownAny = false;
+    let shownAny = false, partial = '', carried = 0;
+    const calls = new Map(); // the same call with the same result, to notice a model going in circles
     for (let step = 0; step < MAX_STEPS; step++) {
       if (signal.aborted) break;
       this.emit('step', { step });
@@ -265,25 +336,50 @@ export class Agent extends EventEmitter {
       try {
         res = await routed({
           route, cfg: this.cfg, signal, told: (this.told ||= new Set()),
-          messages: [sys, ...this.trimmed()],
+          messages: (room) => [sys, ...this.trimmed(room && Math.max(4000, room - sys.content.length))],
           tools: this.toolSchemas(),
-          onSwitch: (s) => this.emit('switch', s),
-          on: { text: (d) => { shownAny = true; this.emit('text', d); }, think: (d) => this.emit('think', d) },
+          wait: step > 0 || !engineNext,
+          onWait: (w) => this.emit('wait', w),
+          onSwitch: (s) => { partial = ''; this.emit('switch', s); },
+          on: { text: (d) => { shownAny = true; partial += d; this.emit('text', d); }, think: (d) => this.emit('think', d) },
         });
-      } catch (e) { e.shown = shownAny || step > 0; throw e; }
+      } catch (e) {
+        // What was already written stays in the chat, also after Stop.
+        if (partial.trim()) this.messages.push({ role: 'assistant', content: `${plain(partial).trimEnd()}\n\n(Stopped here.)`, ...(this.via ? { via: this.via } : {}) });
+        if (e.empty && step > 0 && !signal.aborted) { this.emit('text', '\n(The model finished without a written answer.)'); return; }
+        e.shown = shownAny || step > 0; throw e;
+      }
+      partial = '';
       this.via = res.via;
       if (res.usage) { this.usage.prompt += res.usage.prompt_tokens || 0; this.usage.completion += res.usage.completion_tokens || 0; this.context = (res.usage.prompt_tokens || 0) + (res.usage.completion_tokens || 0); this.emit('usage', { context: this.context }); }
       const msg = { role: 'assistant', content: plain(res.text || '') };
-      if (res.toolCalls.length) msg.tool_calls = res.toolCalls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.args } }));
+      const valid = (s) => { try { JSON.parse(s); return true; } catch { return false; } };
+      if (res.toolCalls.length) msg.tool_calls = res.toolCalls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: valid(c.args) ? c.args : '{}' }, ...(c.extra ? { extra_content: c.extra } : {}) }));
       this.messages.push(msg);
-      if (!res.toolCalls.length) return;
+      if (!res.toolCalls.length) {
+        if (!res.cut || ++carried > 3) return;
+        this.messages.push({ role: 'user', auto: true, content: CARRY_ON }); this.save();
+        continue;
+      }
       shownAny = true;
       // Read-only tools and helpers run side by side; anything that changes things runs one at a time.
       const parallel = res.toolCalls.every((c) => c.name === 'task' || TOOLS[c.name]?.kind === 'read');
       const results = parallel
         ? await Promise.all(res.toolCalls.map((c) => this.runTool(c, signal)))
         : await (async () => { const out = []; for (const c of res.toolCalls) out.push(signal.aborted ? 'Stopped by the user before this ran.' : await this.runTool(c, signal)); return out; })();
-      res.toolCalls.forEach((c, n) => this.messages.push({ role: 'tool', tool_call_id: c.id, content: results[n] }));
+      let most = 0;
+      res.toolCalls.forEach((c, n) => {
+        const key = `${c.name} ${c.args} ${results[n]}`, times = (calls.get(key) || 0) + 1; calls.set(key, times); most = Math.max(most, times);
+        this.messages.push({ role: 'tool', tool_call_id: c.id, content: times < 3 ? results[n] : `${results[n]}\n(This is call number ${times} with exactly the same result. Do something different, or answer with what you know.)` });
+      });
+      this.save();
+      if (most >= 5 && !signal.aborted) {
+        // Going in circles wastes a small daily limit, so another model gets a try.
+        const same = (r) => r.provider === res.via.provider && r.model === res.via.model, others = route.filter((r) => !same(r));
+        if (!others.length) { this.emit('text', '\n(Stopped: the model kept repeating the same step. Try another model, or say what to do differently.)'); return; }
+        this.emit('switch', { from: res.via, to: others[0], reason: 'it kept repeating the same step' });
+        route = others; calls.clear();
+      }
       if (step === MAX_STEPS - 1) this.emit('text', '\n(Stopped after many steps. Send "continue" to keep going.)');
     }
   }
@@ -333,17 +429,28 @@ export class Agent extends EventEmitter {
     this.emit('tool', show);
     let result, ok = true, diff;
     if (!tool) { result = `There is no tool called ${call.name}.`; ok = false; }
-    else if (!args) { result = 'The tool arguments were not valid JSON. Try again.'; ok = false; }
+    else if (!args) { result = 'This call was cut off or its arguments were not valid JSON, so nothing ran. If it was long, do it in smaller pieces: write the first part of the file, then add the rest with edit_file.'; ok = false; }
     else if (bad) { result = bad; ok = false; }
     else {
       let no;
-      try { no = await this.allowed(call.name, tool, args); } catch (e) { no = `Error: ${e.message}`; }
+      try {
+        const file = ['write_file', 'edit_file'].includes(call.name) && this.mode !== 'plan' ? this.resolve(args.path) : '';
+        if (file && this.inside(file) && !isSecret(file)) {
+          // Work out the exact text first, so the question shows what will really change.
+          if (call.name === 'edit_file') args = fitEdit(readForEdit(file, args.path), args);
+          else { const known = this.seen.get(file); let now; try { now = fs.statSync(file).mtimeMs; } catch {} if (known && now && known !== now) no = `${args.path} was changed by someone else after you read it. Read it again before you replace it.`; }
+        }
+        no ||= await this.allowed(call.name, tool, args);
+      } catch (e) { no = `Error: ${e.message}`; }
       if (no) { result = no; ok = false; }
       else {
         try {
+          const file = typeof args.path === 'string' ? this.resolve(args.path) : '';
+          if (tool.kind === 'write') { this.keep(file); let before = null; try { before = fs.readFileSync(file, 'utf8'); } catch {} this.lastBefore = { id: call.id, file, before }; }
           if (call.name === 'write_file') { let old = ''; try { old = fs.readFileSync(this.resolve(args.path), 'utf8'); } catch {} diff = { path: args.path, old, new: args.content }; }
           if (call.name === 'edit_file') diff = { path: args.path, old: args.old_string, new: args.new_string };
           result = await tool.run(args, { cwd: this.cwd, resolve: (p) => this.resolve(p), env: childEnv(keyNames()), signal, onOutput: (d) => this.emit('tool_output', { id: call.id, data: d }) });
+          if (file && /_file$/.test(call.name)) try { this.seen.set(file, fs.statSync(file).mtimeMs); } catch {}
         } catch (e) { result = `Error: ${e.message}`; ok = false; diff = undefined; }
       }
     }
@@ -353,27 +460,41 @@ export class Agent extends EventEmitter {
     return result;
   }
 
-  /** Keep the conversation inside a context window: shorten old tool output first. */
-  trimmed() {
-    const budget = 350_000;
+  /** Keep the conversation inside a context window: shorten old tool output first, then old edits, then drop the oldest steps. */
+  trimmed(budget = 350_000) {
     // Send only the fields every provider accepts.
     const copy = this.messages.map(({ role, content, tool_calls, tool_call_id }) => ({ role, content: content ?? '', ...(tool_calls ? { tool_calls } : {}), ...(tool_call_id ? { tool_call_id } : {}) }));
-    let size = JSON.stringify(copy).length;
+    const sizeOf = (m) => JSON.stringify(m).length + 1;
+    let size = copy.reduce((n, m) => n + sizeOf(m), 0);
     if (size <= budget) return copy;
+    const change = (i, m) => { size += sizeOf(m) - sizeOf(copy[i]); copy[i] = m; };
+    const cut = (s, n) => (s.length > n + 40 ? s.slice(0, n) + '\n(older text shortened)' : s);
+    for (let i = 0; i < copy.length - 6 && size > budget; i++) if (copy[i].role === 'tool') change(i, { ...copy[i], content: cut(copy[i].content, 600) });
     for (let i = 0; i < copy.length - 6 && size > budget; i++) {
-      if (copy[i].role === 'tool' && copy[i].content.length > 600) {
-        size -= copy[i].content.length - 600;
-        copy[i].content = copy[i].content.slice(0, 600) + '\n(older output shortened)';
-      }
+      const m = copy[i]; if (!m.tool_calls) continue;
+      change(i, { ...m, tool_calls: m.tool_calls.map((c) => { let a; try { a = JSON.parse(c.function.arguments); } catch { return c; } return { ...c, function: { ...c.function, arguments: JSON.stringify(mapStrings(a, (s) => cut(s, 300))) } }; }) });
     }
-    return copy;
+    // The task itself (the last thing the user asked) always stays, and a tool result never loses its call.
+    let task = copy.length - 1; while (task > 0 && (copy[task].role !== 'user' || this.messages[task].auto)) task--;
+    const out = copy.map((m, i) => ({ m, i })), step = () => {
+      const at = out.findIndex((x) => x.i !== task && x.i < copy.length - 4); if (at < 0) return false;
+      let end = at + 1; while (end < out.length && out[end].m.role === 'tool') end++;
+      if (end >= out.length) return false;
+      for (const x of out.splice(at, end - at)) size -= sizeOf(x.m);
+      return true;
+    };
+    let dropped = false; while (size > budget && step()) dropped = true;
+    for (const x of out) if (size > budget && x.m.role === 'tool') { const m = { ...x.m, content: cut(x.m.content, Math.max(600, Math.floor(budget / 8))) }; size += sizeOf(m) - sizeOf(x.m); x.m = m; }
+    const list = out.map((x) => x.m);
+    if (dropped) { const first = list.find((m) => m.role === 'user'); if (first) list[list.indexOf(first)] = { ...first, content: `(Earlier steps of this conversation were left out to save room.)\n\n${first.content}` }; }
+    return list;
   }
 
-  clear() { this.messages = []; this.title = ''; this.id = randomUUID().slice(0, 8); this.usage = { prompt: 0, completion: 0 }; this.context = 0; this.engineSession = {}; this.engineSeen = {}; }
+  clear() { this.messages = []; this.title = ''; this.id = randomUUID().slice(0, 8); this.usage = { prompt: 0, completion: 0 }; this.context = 0; this.engineSession = {}; this.engineSeen = {}; this.turns = []; this.seen.clear(); }
 
   save() {
     if (!this.messages.length) return;
-    try { saveSession({ id: this.id, cwd: this.cwd, title: this.title, updated: Date.now(), messages: this.messages, usage: this.usage, via: this.via,
+    try { saveSession({ id: this.id, cwd: this.cwd, title: this.title, updated: Date.now(), messages: this.messages, usage: this.usage, via: this.via, mode: this.mode, route: this.route,
       ...(this.engineSession.claude ? { claude: { ids: { claude: this.engineSession.claude }, seen: { claude: this.engineSeen.claude || 0 }, fork: this.fork || undefined } } : {}) }); } catch {}
   }
 }

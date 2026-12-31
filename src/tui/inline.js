@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { Agent, defaultRoute } from '../agent.js';
-import { checkModels, healthOf, healthWord, needsCheck, sortByHealth } from '../health.js';
+import { checkModels, healthOf, healthWord, needsCheck, offered, sortByHealth } from '../health.js';
 import { PROVIDERS, keyNames, byId, ready, listModels, localUp, useCustom, verifyProvider, modelAllowed, keySource, pruneRoute } from '../providers.js';
 import { loadConfig, update, configPath, listSessions, loadSession, HOME } from '../config.js';
 import { detect } from '../crew.js';
@@ -156,6 +156,7 @@ export async function inline({ cwd = process.cwd(), mode, model, initial, resume
       const to = byId(s.to?.provider)?.name || s.to?.provider;
       note(`${from}: ${s.reason}. Switched to ${to} · ${short(s.to?.model)}`, T.warn, '↷');
     });
+    a.on('wait', (w) => { flushStream(); note(`Every model is at its limit. Trying ${short(w.via.model)} again in ${w.seconds}s`, T.warn, '△'); });
     a.on('notice', (m) => note(m, T.warn, '△'));
     a.on('usage', () => {});
     a.on('done', onDone);
@@ -360,7 +361,7 @@ export async function inline({ cwd = process.cwd(), mode, model, initial, resume
       let models = [];
       if (ok) { try { models = await listModels(p, cfg); } catch { models = p.models.slice(); } }
       if (ok && needsCheck(p, models)) { out(`  ${c.dim(`Checking which ${p.name} models answer. This takes up to a minute.`)}`); try { await checkModels(p, cfg); } catch {} }
-      return { p, ok, models: sortByHealth(p.id, models.filter((m) => modelAllowed(p, m))) };
+      return { p, ok, models: sortByHealth(p.id, offered(p, models)) };
     }));
     const items = [];
     for (const g of groups.filter((x) => x.ok)) {

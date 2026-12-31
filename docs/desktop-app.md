@@ -20,6 +20,14 @@ The tabs on the left open Chats, Files (with search inside files at the top) and
 
 When Conduit edits a file you have open, the tab updates. If you have unsaved changes there, they stay, and you choose which version to keep.
 
+## While it works
+
+- **Send the next message now.** It waits above the box and goes out when the answer is done. You can edit it, remove it or send it straight away. If you stop the answer, it stays there until you send it.
+- **Undo an answer.** Under each answer is a list of the files it changed. **Undo** puts them all back. A file that was changed again since is left alone. Files changed by a command are not in the list; use Changes for those.
+- **Questions wait for you.** A chat that needs your yes says **Needs you** in the list, and the question is still there after a reload.
+- **Modes stay in their chat.** Turning on Auto in one chat does not turn it on in the others.
+- **Switch projects.** Press the folder name at the top left for recent projects.
+
 ## If a model does not work
 
 Open **Settings, Test everything** and press **Start**. It sends one short question to each model on your route and to each key, asks Claude Code once, and checks Git and the terminal. A model that does not answer is skipped. If the same model answers at another provider you have a key for, Conduit uses that one; `"sameModelElsewhere": false` in the config file turns this off.

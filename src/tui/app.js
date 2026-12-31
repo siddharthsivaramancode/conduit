@@ -7,7 +7,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { Agent, defaultRoute, bestRoute, BEST } from '../agent.js';
-import { checkModels, healthOf, healthWord, needsCheck, sortByHealth } from '../health.js';
+import { checkModels, healthOf, healthWord, needsCheck, offered, sortByHealth } from '../health.js';
 import { PROVIDERS, keyNames, byId, ready, listModels, localUp, useCustom, verifyProvider, modelAllowed } from '../providers.js';
 import { claudeName } from '../engines/claude.js';
 import { loadConfig, update, configPath, listSessions, loadSession } from '../config.js';
@@ -89,6 +89,7 @@ export async function tui({ cwd = process.cwd(), mode, model, initial, resume, s
     a.on('text', onText); a.on('tool', onTool); a.on('tool_output', onToolOut); a.on('tool_done', onToolDone);
     a.on('permission', onPermission); a.on('switch', onSwitch); a.on('done', onDone); a.on('error', onError);
     a.on('usage', () => draw());
+    a.on('wait', (w) => { S.cur_md = null; note(`Every model is at its limit. Trying ${short(w.via.model)} again in ${w.seconds}s`, T.warn, '△'); });
     a.on('notice', (m) => { S.cur_md = null; note(m, T.warn, '△'); });
     return a;
   }
@@ -161,10 +162,8 @@ export async function tui({ cwd = process.cwd(), mode, model, initial, resume, s
     const prev = S.changes.get(rel_) || { add: 0, del: 0 };
     S.changes.set(rel_, { add: prev.add + add_, del: prev.del + del });
     try {
-      const file = path.resolve(cwd, t.diff.path);
-      const now = fs.readFileSync(file, 'utf8');
-      const before = t.name === 'write_file' ? t.diff.old : now.includes(t.diff.new) ? now.replace(t.diff.new, t.diff.old) : null;
-      if (before !== null) S.undo.push({ file, before, existed: t.name !== 'write_file' || !!t.diff.old, path: rel_ });
+      const b = S.agent.lastBefore; // the real earlier content, not a guess made from the diff
+      if (b?.id === t.id) S.undo.push({ file: b.file, before: b.before ?? '', existed: b.before !== null, path: rel_ });
     } catch {}
   }
 
@@ -542,6 +541,7 @@ export async function tui({ cwd = process.cwd(), mode, model, initial, resume, s
       const ok = p.local || p.engine ? await localUp(p) : ready(p, cfg);
       let models = p.models.slice();
       if (ok || p.publicList) { try { models = await listModels(p, cfg); } catch {} }
+      models = offered(p, models);
       if (ok && needsCheck(p, models)) checkModels(p, cfg).then(() => { if (S.dialog?.title === title && !S.dialog.search) modelDialog({ title, onPick }); }).catch(() => {});
       return { p, ok, models };
     }));
@@ -722,6 +722,7 @@ export async function tui({ cwd = process.cwd(), mode, model, initial, resume, s
       }
       case '/rename': if (arg) { S.agent.title = arg; S.agent.save(); note(`Renamed to "${arg}"`, T.ok, '✓'); } else note('Type /rename followed by a name.'); break;
       case '/undo': {
+        if (S.agent.busy) { note('Stop the answer first.'); break; }
         const u = S.undo.pop();
         if (!u) { note('Nothing to undo in this session.'); break; }
         try {

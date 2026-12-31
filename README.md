@@ -40,12 +40,13 @@ If [OpenCode](https://opencode.ai) is installed, its free models work with no ke
 | Cloudflare Workers AI | a small daily allowance | [dash.cloudflare.com](https://dash.cloudflare.com/profile/api-tokens) |
 | Ollama, LM Studio | runs on your own computer | [ollama.com](https://ollama.com), [lmstudio.ai](https://lmstudio.ai) |
 
-Free tiers change often; these were checked in December 2026. Conduit reads each provider's live model list and hides the paid models it can recognise.
+Free tiers change often; these were checked in December 2026. Conduit reads each provider's live model list and hides the paid models it can recognise. Pollinations gives you a small free balance and some of its models draw on it.
 
 ## What it does
 
 - **Works like the agents you know.** It reads and searches your code, edits files, runs commands, checks its work, and shows every change as a diff. It follows `AGENTS.md` and `CLAUDE.md`.
-- **Keeps going.** Rate limits, used-up credit, outages and models that hang all move the work to the next wire.
+- **Keeps going.** Rate limits, used-up credit, outages and models that hang all move the work to the next wire. If every model is at a short limit, Conduit waits and carries on by itself.
+- **Takes it back.** In the desktop app, each answer lists the files it changed, with one Undo button for all of them.
 - **Asks first.** You approve each edit and command, or allow a kind of step for the rest of the chat.
 - **Works as a team.** Give one job to Claude Code and several free models, watch their cursors move over your files, and read what they found on one shared board. [More about it](docs/team.md).
 - **Remembers.** Every Conduit chat, and your Claude Code chats if you connect them, is wired to the files it touched. Search them all, or carry on with an old one.

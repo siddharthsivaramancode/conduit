@@ -102,7 +102,7 @@
   function view(id) {
     let v = S.views.get(id);
     if (!v) {
-      v = { id, el: h('div', 'thread'), turn: null, busy: false, route: [], mode: 'ask', title: 'New chat', tools: new Map(), loaded: false, usage: { prompt: 0, completion: 0 }, context: 0, via: null, down: new Map() };
+      v = { id, el: h('div', 'thread'), turn: null, busy: false, route: [], mode: 'ask', title: 'New chat', tools: new Map(), loaded: false, usage: { prompt: 0, completion: 0 }, context: 0, via: null, down: new Map(), queue: [], held: false };
       v.el.hidden = true;
       $('#threads').append(v.el);
       S.views.set(id, v);
@@ -146,7 +146,7 @@
   }
 
   function addText(v, d) {
-    const b = block(v, 'text');
+    const b = block(v, 'text'); working(v);
     b.raw += d; v.turn.text += d;
     renderSoon(b);
   }
@@ -189,7 +189,7 @@
     return i >= 0 && !/\s/.test(fwd.slice(0, i)) ? fwd.slice(0, i) + fwd.slice(i + cwd.length + 1) : t;
   }
   function addTool(v, t) {
-    t = { ...t, target: rel(t.target) };
+    t = { ...t, target: rel(t.target) }; working(v);
     const b = block(v, 'tools');
     const rec = toolRow(v, t);
     b.el.append(rec.el);
@@ -244,12 +244,13 @@
     const t = v.turn || newTurn(v);
     if (t.cur?.type === 'text') finishText(t.cur);
     t.cur = null;
+    if (v.el.querySelector(`.perm[data-pid="${CSS.escape(p.id)}"]`)) return;
     const card = h('div', 'perm');
     const a = p.args || {};
     let title = 'Allow this?', preview = '';
     if (p.tool === 'edit_file' || p.tool === 'write_file') {
-      title = `${p.tool === 'edit_file' ? 'Edit' : 'Write'} <code>${esc(p.target)}</code>?`;
-      const r = window.linediff.html(p.tool === 'edit_file' ? a.old_string : '', p.tool === 'edit_file' ? a.new_string : a.content);
+      title = `${p.tool === 'edit_file' ? 'Edit' : p.old !== undefined ? 'Replace' : 'Write'} <code>${esc(p.target)}</code>?`;
+      const r = window.linediff.html(p.tool === 'edit_file' ? a.old_string : p.old || '', p.tool === 'edit_file' ? a.new_string : a.content);
       preview = `<div class="diffbox"><div class="dh">${ICON.file}<span>${esc(p.target)}</span><span class="plus">+${r.add}</span><span class="minus">−${r.del}</span></div>${r.html}</div>`;
     } else if (p.kind === 'run') { title = 'Run this command?'; preview = `<pre>${esc(a.command || p.target)}</pre>`; }
     else if (p.kind === 'net') { title = 'Fetch this page?'; preview = `<pre>${esc(p.target)}</pre>`; }
@@ -265,10 +266,15 @@
     // Never take the keyboard from someone who is typing: their next Enter or space would press Allow.
     if (v.id === S.current && !$('#input').value && Date.now() - S.typedAt > 1000) card.querySelector('.btn.primary').focus();
   }
-  async function answer(v, pid, a, card) {
+  /** Turn a question into one line that says how it was answered, here, in another window, or by stopping. */
+  function settle(card, a) {
+    if (!card?.classList.contains('perm')) return;
     const what = card.querySelector('.ph span').innerHTML.replace(/\?$/, '');
     card.className = 'perm-done' + (a === 'no' ? ' no' : '');
     card.innerHTML = `${ICON.shield}<span>${a === 'no' ? 'Not allowed' : 'Allowed'}: ${what}${a === 'always' ? ' (for the rest of this chat)' : ''}</span>`;
+  }
+  async function answer(v, pid, a, card) {
+    settle(card, a);
     try { await api('/api/chat/answer', { id: v.id, pid, answer: a }); } catch (e) { toast(e.message); }
     $('#input').focus();
   }
@@ -292,12 +298,31 @@
     const t = v.turn;
     if (!on) { if (t?.working) { clearInterval(t.working.timer); t.working.el.remove(); t.working = null; } return; }
     if (!t || t.working) return;
-    const el = h('div', 'working', '<span class="spin"></span><span>Working</span><span class="t"></span>');
+    const el = h('div', 'working', '<span class="spin"></span><span class="wl">Working</span><span class="t"></span>');
     t.working = { el, timer: setInterval(() => { $('.t', el).textContent = `${Math.round((Date.now() - t.started) / 1000)}s · Esc to stop`; }, 1000) };
     $('.t', el).textContent = '0s · Esc to stop';
     t.root.append(el);
   }
   function keepWorkingLast(v) { const w = v.turn?.working; if (w) v.turn.root.append(w.el); }
+
+  const working = (v, text = 'Working') => { const w = v.turn?.working && $('.wl', v.turn.working.el); if (w && w.textContent !== text) w.textContent = text; };
+
+  /** What an answer changed, with one button that puts it all back. */
+  function changedRow(v, d) {
+    const n = d.changed.length, el = h('div', 'changed', `<span>${n} file${n === 1 ? '' : 's'} changed</span>${d.changed.slice(0, 4).map((f) => `<button class="mini" type="button" data-f="${esc(f)}" title="Open ${esc(f)}">${esc(f.split(/[\\/]/).pop())}</button>`).join('')}${n > 4 ? `<span>and ${n - 4} more</span>` : ''}<span class="grow"></span><button class="mini" type="button" data-undo>Undo</button>`);
+    el.querySelectorAll('[data-f]').forEach((b) => { b.onclick = () => ide.openFile(b.dataset.f); });
+    const u = $('[data-undo]', el); u.title = 'Put these files back to how they were before this answer';
+    u.onclick = async () => {
+      u.disabled = true;
+      try {
+        const r = await api('/api/chat/undo', { id: v.id, turn: d.turn });
+        u.remove(); el.firstChild.textContent = r.undone.length ? `Undone: ${r.undone.length} file${r.undone.length === 1 ? '' : 's'}` : 'Not undone';
+        if (r.kept.length) toast(`Left ${r.kept.map((f) => f.split(/[\\/]/).pop()).join(', ')} alone, because it changed again since`);
+        ide.refresh();
+      } catch (e) { u.disabled = false; toast(e.message); }
+    };
+    return el;
+  }
 
   function finishTurn(v, d) {
     const t = v.turn; if (!t) return;
@@ -317,6 +342,8 @@
       foot.append(b);
     }
     t.root.after(foot);
+    if (d?.changed?.length) foot.after(changedRow(v, d));
+    v.el.querySelectorAll('.perm').forEach((c) => settle(c, 'no'));
     v.turn = null;
     markRegen(v, foot);
   }
@@ -392,6 +419,7 @@
     let lastVia = null;
     const close = () => { if (v.turn) finishTurn(v, { via: lastVia, history: true }); lastVia = null; };
     for (const m of messages) {
+      if (m.auto) { if (/^\(I undid/.test(m.content)) { close(); v.el.append(h('div', 'changed', '<span>You undid file changes here</span>')); } continue; }
       if (m.role === 'user') { close(); userBubble(v, String(m.content ?? '')); continue; }
       if (m.role !== 'assistant') continue;
       if (!v.turn) newTurn(v);
@@ -442,7 +470,7 @@
     const starts = ['Explain this project', 'Find and fix a bug', 'Review my last changes'];
     const setup = S.st && !S.st.providers.some((p) => p.ready && !p.local && !p.engine);
     hello.innerHTML = `
-      ${first ? `<p class="hello-sub">Your message goes to the lit one. If it can't answer, the next one takes over.</p>${window.wiring(wireRows())}` : '<p class="hello-sub">Pick a model to start. OpenCode\'s free models need no key.</p>'}
+      ${first ? `<p class="hello-sub">Your message goes to the lit one. If it can't answer, the next one takes over.</p>${window.wiring(wireRows())}` : '<p class="hello-sub">Pick a model to start. OpenCode\'s free models need no key once OpenCode is installed.</p>'}
       ${setup ? '<p class="setup">No cloud keys yet. <button type="button" data-k>Add a free key</button> for NVIDIA NIM, OpenRouter, Groq, Gemini and more.</p>' : ''}
       <div class="starts">${starts.map((t) => `<button type="button">${esc(t)}</button>`).join('')}</div>`;
     hello.querySelectorAll('.starts button').forEach((b) => { b.onclick = () => { $('#input').value = b.textContent; autosize(); $('#input').focus(); }; });
@@ -458,7 +486,7 @@
     S.unread.delete(id);
     $('#hello')?.setAttribute('hidden', '');
     for (const v of S.views.values()) v.el.hidden = v.id !== id;
-    if (!id) { showHello(); refreshChrome(); renderChats(); return; }
+    if (!id) { showHello(); refreshChrome(); renderChats(); renderQueue(); return; }
     const v = view(id);
     v.el.hidden = false;
     if (!v.loaded) {
@@ -467,8 +495,11 @@
       const hst = await api('/api/chat/history', { id });
       Object.assign(v, { route: hst.route, mode: hst.mode, busy: hst.busy, title: hst.title || 'New chat', loaded: true, usage: hst.usage || { prompt: 0, completion: 0 } });
       renderHistory(v, hst.messages);
-      if (v.busy) { newTurn(v); setWorking(v, true); }
+      if (v.busy) { if (!v.turn) newTurn(v); setWorking(v, true); }
+      for (const p of hst.asks || []) permission(v, p);
+      const last = hst.turns?.at(-1), end = v.el.lastElementChild; if (last && !v.busy && end?.classList.contains('turn-foot')) end.after(changedRow(v, last));
     }
+    renderQueue();
     refreshChrome(); renderChats();
     stick(true);
     $('#input').focus();
@@ -505,7 +536,7 @@
       const sel = picker.set.has(c.id), v = S.views.get(c.id), busy = v ? v.busy : c.busy;
       const li = h('li', 'chat-row' + (sel ? ' sel' : '')); li.dataset.id = c.id; li.style.setProperty('--w', c.wire);
       li.onmouseenter = () => brain.light(c.id); li.onmouseleave = () => brain.light(null);
-      const b = h('button', 'chat-item' + (c.id === (brain.picked || S.current) ? ' on' : ''), `${picker.on && !c.read ? '<i class="tick"></i>' : `<i class="src ${c.source === 'claude' ? 'claude' : ''}"></i>`}<span class="t">${esc(c.title || 'New chat')}</span>${busy ? '<span class="spin"></span>' : S.unread.has(c.id) ? '<span class="unread"></span>' : `<span class="m">${esc(brain.ago(c.updated))}</span>`}`);
+      const b = h('button', 'chat-item' + (c.id === (brain.picked || S.current) ? ' on' : ''), `${picker.on && !c.read ? '<i class="tick"></i>' : `<i class="src ${c.source === 'claude' ? 'claude' : ''}"></i>`}<span class="t">${esc(c.title || 'New chat')}</span>${c.asking ? '<span class="asks">Needs you</span>' : busy ? '<span class="spin"></span>' : S.unread.has(c.id) ? '<span class="unread"></span>' : `<span class="m">${esc(brain.ago(c.updated))}</span>`}`);
       b.type = 'button'; b.title = `${c.title || 'New chat'}\n${c.source === 'claude' ? 'Claude Code' : 'Conduit'}${c.read && !c.here && c.folder ? `, ${c.folder}` : ''}`;
       ul.append(li); li.append(b);
       if (c.read) { b.disabled = picker.on; b.onclick = () => { ide.showMind(); brain.pick(c.id); }; continue; }
@@ -620,11 +651,11 @@
       chip.title = `This chat: prompt ${fmtTokens(usage.prompt || 0)}, reply ${fmtTokens(usage.completion || 0)}${v.context ? `, context ${fmtTokens(v.context)}` : ''}`;
     }
     $('#export-btn').disabled = !v;
-    const busy = !!v?.busy;
+    const busy = !!v?.busy, more = busy && !!$('#input').value.trim();
     $('#progress').classList.toggle('on', busy);
     const send = $('#send');
-    send.classList.toggle('stop', busy);
-    send.title = busy ? 'Stop (Esc)' : 'Send (Enter)';
+    send.classList.toggle('stop', busy && !more);
+    send.title = more ? 'Send when this answer is done (Enter)' : busy ? 'Stop (Esc)' : 'Send (Enter)'; send.setAttribute('aria-label', send.title);
     send.disabled = !busy && !$('#input').value.trim();
     $('#foot').textContent = first ? MODES[mode][1] : 'Pick a model to start';
     const folder = S.st?.cwd || '';
@@ -658,20 +689,39 @@
         await selectChat(id);
       }
       const v = view(id);
-      if (v.busy) return;
       input.value = ''; autosize();
-      userBubble(v, text);
-      if (v.title === 'New chat') v.title = text.slice(0, 60);
-      v.busy = true;
-      newTurn(v); setWorking(v, true);
-      refreshChrome(); renderChats(); stick(true);
-      await api('/api/chat/send', { id, text });
-    } catch (e) {
+      if (v.busy) { v.queue.push(text); renderQueue(); refreshChrome(); return; } // sent when this answer is done
+      await deliver(v, text);
+    } catch (e) { toast(e.message); }
+  }
+  async function deliver(v, text) {
+    userBubble(v, text);
+    if (v.title === 'New chat') v.title = text.slice(0, 60);
+    v.busy = true; v.held = false;
+    newTurn(v); setWorking(v, true);
+    refreshChrome(); renderChats(); renderQueue(); if (v.id === S.current) stick(true);
+    try { await api('/api/chat/send', { id: v.id, text }); } catch (e) {
       toast(e.message);
-      const v = id && S.views.get(id);
-      if (v?.busy) { v.busy = false; setWorking(v, false); errorCard(v, e.message); finishTurn(v, {}); refreshChrome(); renderChats(); }
+      v.busy = false; setWorking(v, false); errorCard(v, e.message); finishTurn(v, {}); v.held = true; refreshChrome(); renderChats(); renderQueue();
     }
   }
+  /** Messages typed while an answer is running. After a stop or an error they wait, because the plan may have changed. */
+  function renderQueue() {
+    const box = $('#queue'), v = S.current && S.views.get(S.current), list = v?.queue || [];
+    box.hidden = !list.length; box.replaceChildren();
+    if (!list.length) return;
+    const head = h('div', 'qh', `<span>${v.held ? 'Waiting, because the last answer did not finish' : 'Next, when this answer is done'}</span><span class="grow"></span>`);
+    if (v.held && !v.busy) { const b = h('button', 'mini', 'Send now'); b.type = 'button'; b.onclick = () => next(v, true); head.append(b); }
+    box.append(head);
+    list.forEach((text, i) => {
+      const row = h('div', 'qrow', '<span class="qt"></span><button class="mini" type="button">Edit</button><button class="mini" type="button">Remove</button>'), [edit, del] = row.querySelectorAll('button');
+      $('.qt', row).textContent = text;
+      edit.onclick = () => { v.queue.splice(i, 1); const inp = $('#input'); inp.value = text + (inp.value ? '\n' + inp.value : ''); autosize(); inp.focus(); renderQueue(); };
+      del.onclick = () => { v.queue.splice(i, 1); renderQueue(); };
+      box.append(row);
+    });
+  }
+  function next(v, now) { if (v.queue.length && !v.busy && (now || !v.held)) deliver(v, v.queue.shift()); }
   async function stop() {
     if (!S.current) return;
     try { await api('/api/chat/abort', { id: S.current }); } catch (e) { toast(e.message); }
@@ -680,12 +730,15 @@
   // ---------- events ----------
   function connect() {
     // A plain request instead of EventSource, because EventSource can only send the token in the address.
+    let lost = false;
     (async () => {
       for (;;) {
         try {
           const res = await fetch('/api/events', { headers: { 'x-conduit-token': token } });
           if (res.status === 401) { $('#foot').textContent = 'Conduit was restarted. Close this window and run conduit app again.'; return; }
           if (!res.ok) throw new Error(String(res.status));
+          // Whatever happened while the line was down is read again from the chat itself.
+          if (lost) { lost = false; for (const x of S.views.values()) x.loaded = false; if (S.current) selectChat(S.current).catch(() => {}); }
           refreshChrome();
           const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
           let buf = '';
@@ -702,6 +755,7 @@
             }
           }
         } catch {}
+        lost = true;
         $('#foot').textContent = 'Lost the connection to the app. Retrying…';
         await new Promise((r) => setTimeout(r, 1500));
       }
@@ -722,22 +776,26 @@
       case 'tool_output': toolOutput(v, data); break;
       case 'tool_done': toolDone(v, data); if (/edit|write|shell|bash|patch/.test(data.name || '')) ide.refresh(); break;
       case 'permission': permission(v, data); if (chat !== S.current) { S.unread.add(chat); renderChats(); } break;
+      case 'answered': settle(v.el.querySelector(`.perm[data-pid="${CSS.escape(data.id)}"]`), data.answer); break;
+      case 'wait': if (!v.turn) newTurn(v); setWorking(v, true); working(v, `Every model is at its limit. Trying ${shortModel(data.via?.model)} again in ${data.seconds}s`); break;
       case 'notice': notice(v, esc(data.message || '')); break;
       case 'switch':
         if (data.from) v.down.set(routeKey(data.from), data.reason || 'skipped');
         if (data.to) { v.via = data.to; v.down.delete(routeKey(data.to)); if (v.turn) paintHead(v.turn.root, v.via); }
         refreshChrome();
-        switched(v, data); break;
+        // The next model writes this part again, so the broken half goes.
+        if (data.partial && v.turn?.cur?.type === 'text') { const c = v.turn.cur; cancelAnimationFrame(c.pending); v.turn.text = v.turn.text.slice(0, -c.raw.length); c.el.remove(); v.turn.cur = null; }
+        working(v); switched(v, data); break;
       case 'step': if (data?.via) { v.via = data.via; if (v.turn) paintHead(v.turn.root, v.via); refreshChrome(); } break;
       case 'usage': v.context = data?.context || 0; break;
       case 'done':
         { const root = v.turn?.root; v.busy = false; finishTurn(v, data);
         if (data?.via) { v.via = data.via; v.down.delete(routeKey(data.via)); if (root) paintHead(root, v.via); }
         if (chat !== S.current) S.unread.add(chat);
-        refreshChrome(); renderChats(); ide.refresh(); brain.reload(); break; }
+        v.held = !!data?.aborted; refreshChrome(); renderChats(); renderQueue(); ide.refresh(); brain.reload(); setTimeout(() => next(v), 0); break; }
       case 'error':
-        v.busy = false; setWorking(v, false); errorCard(v, data.message); finishTurn(v, {});
-        refreshChrome(); renderChats(); break;
+        v.busy = false; setWorking(v, false); errorCard(v, data.message); finishTurn(v, { changed: data.changed, turn: data.turn });
+        v.held = true; refreshChrome(); renderChats(); renderQueue(); break;
     }
     if (chat === S.current) stick();
   }
@@ -790,8 +848,7 @@
     if (S.current) {
       const v = view(S.current); v.mode = m;
       try { await api('/api/chat/mode', { id: S.current, mode: m }); } catch (e) { toast(e.message); }
-    } else S.draft.mode = m;
-    if (S.st) S.st.mode = m;
+    } else { S.draft.mode = m; if (S.st) S.st.mode = m; api('/api/defaults', { mode: m }).catch((e) => toast(e.message)); } // chosen before a chat starts, so it is the usual mode
     refreshChrome();
   }
 
@@ -1002,14 +1059,20 @@
     const before = input.value.slice(0, input.selectionStart);
     const m = before.match(/(^|\s)@([\w./\\-]*)$/);
     const pop = $('#mention-pop');
+    const no = checkMention.no = (checkMention.no || 0) + 1; // a slow reply must not replace a newer one
     if (!m) { mention = null; pop.hidden = true; return; }
     const typed = m[2].replace(/\\/g, '/');
     const dir = typed.includes('/') ? typed.slice(0, typed.lastIndexOf('/')) : '';
     const part = typed.slice(typed.lastIndexOf('/') + 1).toLowerCase();
-    mention = { start: before.length - typed.length - 1, typed };
+    mention = { start: before.length - typed.length - 1, typed, files: Date.now() - (S.atFiles || 0) < 20_000 };
     let entries = [];
-    try { entries = (await api(`/api/files?dir=${encodeURIComponent(dir || '.')}`)).entries; } catch { entries = []; }
-    entries = entries.filter((e) => e.name.toLowerCase().includes(part)).slice(0, 30);
+    if (part) {
+      if (!mention.files) { try { S.palFiles = (await api('/api/filelist')).files; } catch {} if (no !== checkMention.no) return; }
+      mention.files = true; S.atFiles = Date.now();
+      entries = (S.palFiles || []).map((p) => [p, fit(p, typed.toLowerCase())]).filter((x) => x[1] > 0).sort((a, b) => b[1] - a[1]).slice(0, 30).map(([p]) => ({ path: p, name: p }));
+    } else try { entries = (await api(`/api/files?dir=${encodeURIComponent(dir || '.')}`)).entries; } catch { entries = []; }
+    if (no !== checkMention.no) return;
+    entries = entries.slice(0, 30);
     if (!entries.length) { pop.hidden = true; return; }
     pop.innerHTML = entries.map((e, i) => `<button class="opt${i ? '' : ' hl'}" type="button" data-path="${esc(e.path)}" data-dir="${e.dir ? 1 : ''}">${e.dir ? ICON.folder : ICON.file}<span class="ot">${esc(e.path)}${e.dir ? '/' : ''}</span></button>`).join('');
     pop.querySelectorAll('.opt').forEach((b) => { b.onmousedown = (ev) => { ev.preventDefault(); pickMention(b); }; });
@@ -1108,18 +1171,25 @@
       body.innerHTML = `<h2>Project</h2><p class="muted">Chats read and change files in this folder. Files outside it always need your OK.</p>
         <div style="display:flex;gap:8px"><input class="field" id="cwd-field" value="${esc(st.cwd)}" spellcheck="false"><button class="btn primary" type="button" id="cwd-save">Change</button></div>
         <h3>About</h3><p class="muted">${esc(st.app)} ${esc(st.version)} · settings in ${esc(st.config)}</p>`;
-      $('#cwd-save', body).onclick = async () => {
-        try {
-          if (!(await ide.closeAll())) return;
-          S.st = await api('/api/cwd', { path: $('#cwd-field', body).value });
-          for (const v of S.views.values()) v.el.remove();
-          S.views.clear(); S.chats = S.st.chats; S.catalog = null;
-          $('#settings').close(); newChat(); renderChats(); toast('Project folder changed');
-          ide.reset(); brain.reset();
-        } catch (e) { toast(e.message); }
-      };
+      $('#cwd-save', body).onclick = () => openProject($('#cwd-field', body).value);
     }
   }
+  async function openProject(path) {
+    try {
+      if (!(await ide.closeAll())) return;
+      S.st = await api('/api/cwd', { path });
+      for (const v of S.views.values()) v.el.remove();
+      S.views.clear(); S.chats = S.st.chats; S.catalog = null; S.palFiles = null; S.atFiles = 0;
+      $('#settings').close(); newChat(); renderChats(); toast('Project folder changed');
+      ide.reset(); brain.reset();
+    } catch (e) { toast(e.message); }
+  }
+  async function projectMenu(e) {
+    const at = { preventDefault() {}, currentTarget: e.currentTarget };
+    let list = []; try { list = (await api('/api/projects')).projects; } catch (x) { toast(x.message); }
+    ide.menu(at, [...(list.length ? [{ title: 'Recent projects' }, ...list.map((p) => ({ label: p.split(/[\\/]/).pop() || p, note: p, run: () => openProject(p) })), '-'] : []), { label: 'Open another folder', run: () => openSettings('project') }]);
+  }
+
   // ---------- testing everything ----------
   /** Every model on the route, every other key, Claude Code, Git and the terminal, a few at a time. Results show as they come. */
   async function runTests() {
@@ -1212,6 +1282,7 @@
       const results = new Map();
       for (const m of hst.messages) if (m.role === 'tool') results.set(m.tool_call_id, String(m.content ?? ''));
       for (const m of hst.messages) {
+        if (m.auto) continue;
         if (m.role === 'user') { out.push('## You', '', String(m.content ?? ''), ''); continue; }
         if (m.role !== 'assistant') continue;
         out.push(`## Conduit${m.via ? ` (${m.via.provider}/${m.via.model})` : ''}`, '');
@@ -1315,10 +1386,11 @@
     const t = $('#input'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 280) + 'px';
     const v = S.current && S.views.get(S.current);
     $('#send').disabled = !(v?.busy) && !t.value.trim();
+    if (v?.busy) { $('#send').classList.toggle('stop', !t.value.trim()); $('#send').title = t.value.trim() ? 'Send when this answer is done (Enter)' : 'Stop (Esc)'; }
   }
 
   function bind() {
-    $('#composer').onsubmit = (e) => { e.preventDefault(); const v = S.current && S.views.get(S.current); if (v?.busy) stop(); else send(); };
+    $('#composer').onsubmit = (e) => { e.preventDefault(); const v = S.current && S.views.get(S.current); if (v?.busy && !$('#input').value.trim()) stop(); else send(); };
     const input = $('#input');
     input.addEventListener('input', () => { S.histIdx = -1; autosize(); checkMention(); });
     input.addEventListener('keydown', (e) => {
@@ -1339,7 +1411,7 @@
     $('#chats-pick').onclick = () => { if (picker.on) picker.stop(); else { picker.on = true; renderChats(); } };
     $('#quick-btn').onclick = () => openPalette('files');
     $('#settings-btn').onclick = () => openSettings('keys');
-    $('#folder-btn').onclick = () => openSettings('project');
+    $('#folder-btn').onclick = projectMenu;
     $('#settings-close').onclick = () => $('#settings').close();
     document.querySelectorAll('#tabs [data-tab]').forEach((b) => { b.onclick = () => showTab(b.dataset.tab); });
     let typing; $('#chat-search').addEventListener('input', (e) => { S.chatQuery = e.target.value; renderChats(); clearTimeout(typing); typing = setTimeout(() => brain.search(e.target.value.trim()), 250); });

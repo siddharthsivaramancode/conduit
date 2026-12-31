@@ -16,10 +16,14 @@ test('chat filters hide embedding, media, classifier, live and tool-only models 
       'nvidia/riva-translate-4b-instruct-v2', 'perplexity-ai/pplx-decider-v1.3', 'nvidia/ai-synthetic-video-detector',
       'nvidia/ising-calibration-1.5-31b', 'nvidia/nemotron-3.5-decision-8b', 'fastino/gliner2-pii']);
   check('gemini',
-    ['gemini-helium', 'gemma-4-26b-a4b-it', 'gemini-robotics-er-2-preview', 'gemini-omni-1.1-flash', 'gemini-3.1-pro-preview-customtools', 'gemini-3.5-flash-lite'],
+    ['gemini-helium', 'gemma-4-26b-a4b-it', 'gemini-robotics-er-2-preview', 'gemini-3.5-flash-lite'],
     ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-3.8-live', 'gemini-3.8-live-extended-thinking', 'gemini-live-1',
       'gemini-3-pro-image', 'gemini-3.5-transcribe', 'lyria-4', 'gemini-embedding-2', 'aqa', 'antigravity-preview-09-2026', 'genie-4',
-      'gemini-3.1-flash-tts-preview', 'gemini-2.5-computer-use-preview-10-2025']);
+      'gemini-3.1-flash-tts-preview', 'gemini-2.5-computer-use-preview-10-2025',
+      'gemini-omni-1.1-flash', 'gemini-3.1-pro-preview-customtools', 'gemini-pro-latest', 'gemini-4-carbon']); // paid only
+  check('claude', ['default', 'opus', 'sonnet'], ['fable', 'claude-fable-5-2']);
+  check('opencode', ['opencode/big-pickle', 'opencode/x-free'], ['opencode/gpt-6-sol']);
+  check('zai', ['glm-4.7-flash'], ['glm-5']);
   check('groq',
     ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'allam-2-7b', 'openai/gpt-oss-safeguard-20b'],
     ['whisper-large-v3', 'whisper-large-v3-turbo', 'canopylabs/orpheus-v1-english', 'meta-llama/llama-prompt-guard-2-86m', 'meta-llama/llama-prompt-guard-2-22m']);

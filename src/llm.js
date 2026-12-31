@@ -11,14 +11,30 @@ export class ProviderError extends Error {
   }
   /** Worth trying the next provider on the route? */
   get passOn() {
-    return !this.status || this.status === 401 || this.status === 402 || this.status === 403
+    return this.overflow || !this.status || this.status === 401 || this.status === 402 || this.status === 403
       || (this.status === 400 && /tool|function call/i.test(this.message)) || this.status === 404 || this.status === 408 || this.status === 413 || this.status === 429 || this.status >= 500;
   }
+}
+
+/** Did the conversation not fit into the model? */
+const TOO_LONG = /context.{0,24}(?:length|window|limit|size)|maximum.{0,24}(?:context|input|prompt) (?:length|tokens)|(?:prompt|input|request|messages?).{0,40}too (?:long|large|many tokens)|exceeds? .{0,60}(?:context|input token)|reduce the length/i;
+/** A limit that lasts the whole day is not worth waiting for. */
+const DAILY = /per.?day|daily|\bRPD\b|\bTPD\b|quota.{0,40}(?:month|week)/i;
+/** Seconds a provider asks to be left alone, from its header or its message. 0 when it does not say. */
+function askedWait(res, body) {
+  const h = res.headers.get('retry-after'), n = Number(h);
+  if (h && Number.isFinite(n)) return Math.max(0, n);
+  if (h && Date.parse(h)) return Math.max(0, (Date.parse(h) - Date.now()) / 1000);
+  const m = body.match(/(?:try again|retry) in (?:(\d+)m)?\s*([\d.]+)\s*(ms|s)/i) || body.match(/"retryDelay":\s*"()([\d.]+)(s)"/);
+  return m ? (Number(m[1]) || 0) * 60 + Number(m[2]) / (m[3].toLowerCase() === 'ms' ? 1000 : 1) : 0;
 }
 
 /** Human-readable reason for a route switch. */
 export function switchReason(e) {
   if (!e) return 'error';
+  if (e.overflow) return 'the conversation is too long for it';
+  if (e.empty) return 'it gave an empty answer';
+  if (e.partial) return 'it stopped halfway';
   if (e.status === 429) return 'rate limit';
   if (e.status === 402) return /requires usage credits/i.test(e.message) ? 'it needs paid usage credits on your Claude plan' : 'credit limit';
   if (e.status === 408) return 'timeout';
@@ -36,10 +52,12 @@ export const TIMEOUTS = {
   headers: () => envMs('CONDUIT_HEADERS_TIMEOUT_MS', 15_000),
   firstToken: () => envMs('CONDUIT_FIRST_TOKEN_TIMEOUT_MS', 30_000),
   idle: () => envMs('CONDUIT_IDLE_TIMEOUT_MS', 30_000),
+  /** The longest wait for a limit to pass when no other model is left. */
+  limit: () => envMs('CONDUIT_LIMIT_WAIT_MS', 90_000),
 };
 
 /** Read an OpenAI-style server-sent-event stream and yield each JSON chunk. */
-async function* sse(res) {
+async function* sse(res, ended) {
   const reader = res.body.getReader();
   const dec = new TextDecoder();
   let buf = '';
@@ -55,7 +73,7 @@ async function* sse(res) {
       if (data === '[DONE]') return;
       try { yield JSON.parse(data); } catch { /* keep-alive or partial noise */ }
     }
-    if (done) break;
+    if (done) { ended.early = true; break; }
     if (buf.length > 8_000_000) throw new Error('sent a line that is too long');
   }
 }
@@ -77,11 +95,17 @@ export async function complete(req) {
 }
 const budget = new Map();
 
+/** Google signs each tool call and refuses the next step without that signature. Others may refuse the extra field. */
+const UNSIGNED = { google: { thought_signature: 'skip_thought_signature_validator' } }; // Google's own value for calls made by another model
+function forProvider(provider, messages) {
+  return messages.map((m) => (m.tool_calls ? { ...m, tool_calls: m.tool_calls.map(({ extra_content: x, ...c }, i) => (provider === 'gemini' && (x || !i) ? { ...c, extra_content: x || UNSIGNED } : c)) } : m));
+}
+
 async function once({ provider, model, messages, tools, cfg, signal, on = {}, timeouts = {}, maxTokens = 0 }) {
   const p = byId(provider);
   if (!p) throw new ProviderError(provider, 0, 'unknown provider');
   const key = keyFor(p, cfg);
-  const body = { model, messages, stream: true, stream_options: { include_usage: true } };
+  const body = { model, messages: forProvider(provider, messages), stream: true, stream_options: { include_usage: true } };
   if (tools?.length) body.tools = tools;
   if (maxTokens > 0) body.max_tokens = Math.floor(maxTokens);
 
@@ -129,12 +153,17 @@ async function once({ provider, model, messages, tools, cfg, signal, on = {}, ti
     try { for await (const d of res.body) { errBody += Buffer.from(d).toString('utf8'); if (errBody.length > 4000) break; } errBody = errBody.slice(0, 4000); if (key) errBody = errBody.split(key).join('[key hidden]'); } catch {}
     stop();
     if (timedOut) throw new ProviderError(provider, 408, timedOut);
-    throw new ProviderError(provider, res.status, errBody);
+    // "limit: 0" is how Google says a model is not on the free tier at all.
+    const e = new ProviderError(provider, res.status === 429 && /limit:\s*0\b/.test(errBody) ? 402 : res.status, errBody);
+    e.overflow = res.status === 413 || ((res.status === 400 || res.status === 422) && TOO_LONG.test(errBody));
+    e.maxTokens = Number(errBody.match(/(?:maximum|max|limit)\D{0,40}?(\d{4,7})/i)?.[1]) || 0;
+    e.daily = DAILY.test(errBody); e.wait = askedWait(res, errBody);
+    throw e;
   }
 
   let text = '';
   let usage = null;
-  let size = 0, finish = '';
+  let size = 0, finish = ''; const ended = { early: false };
   const calls = [];
   // Some providers (Pollinations) send a low-balance notice as normal HTTP 200 text. Treat it as a 402 error so the route falls through.
   let billing = false;
@@ -162,7 +191,7 @@ async function once({ provider, model, messages, tools, cfg, signal, on = {}, ti
   };
   arm(ms.firstToken, `timed out after ${secs(ms.firstToken)} waiting for the first token`);
   try {
-    for await (const chunk of sse(res)) {
+    for await (const chunk of sse(res, ended)) {
       arm(ms.idle, `timed out after ${secs(ms.idle)} with no new output`);
       if (chunk.error) throw new ProviderError(provider, chunk.error.code || 500, chunk.error.message || JSON.stringify(chunk.error));
       if (chunk.usage) usage = chunk.usage;
@@ -178,6 +207,7 @@ async function once({ provider, model, messages, tools, cfg, signal, on = {}, ti
         if (!Number.isInteger(i) || i < 0 || i > 127) continue;
         const slot = calls[i] ||= { id: '', name: '', args: '' };
         if (tc.id) slot.id = tc.id;
+        if (tc.extra_content?.google?.thought_signature) slot.extra = tc.extra_content;
         if (tc.function?.name) slot.name += tc.function.name;
         if (tc.function?.arguments) slot.args += tc.function.arguments;
       }
@@ -191,14 +221,17 @@ async function once({ provider, model, messages, tools, cfg, signal, on = {}, ti
     stop();
   }
   if (billing) throw Object.assign(new ProviderError(provider, 402, text.trim().split('\n')[0].slice(0, 200)), { notice: true });
-  let toolCalls = calls.filter(Boolean).map((c, n) => ({ id: c.id || `call_${Date.now()}_${n}`, name: c.name, args: c.args || '{}' }));
+  let toolCalls = calls.filter(Boolean).map((c, n) => ({ id: c.id || `call_${Date.now()}_${n}`, name: c.name, args: c.args || '{}', ...(c.extra ? { extra: c.extra } : {}) }));
   if (!toolCalls.length && tools?.length && holdFrom >= 0) {
     const found = textToolCalls(text.slice(holdFrom), tools.map((t) => t.function.name));
     if (found.length) { toolCalls = found; text = text.slice(0, holdFrom).trimEnd(); shown = text.length; }
   }
+  const broken = toolCalls.some((c) => { try { JSON.parse(c.args); return false; } catch { return true; } });
+  if (broken && ended.early && !finish) throw new ProviderError(provider, 0, 'the connection dropped halfway through a reply');
+  if (!toolCalls.length && !text.trim()) throw Object.assign(new ProviderError(provider, 0, 'gave an empty answer'), { empty: true });
   if (maxTokens && finish === 'length' && text && !toolCalls.length) text += '\n\n(Cut short to fit your free balance there. Say "go on" for the rest.)';
   if (shown < text.length) on.text?.(text.slice(shown));
-  return { text, toolCalls, usage };
+  return { text, toolCalls, usage, cut: !maxTokens && (finish === 'length' || (ended.early && !finish && toolCalls.length === 0 && !/[.!?)`\]}"'|:]\s*$/.test(text))) };
 }
 
 const NOTICE_STARTS = ['This request needs about $', "If this isn't your Pollinations account"];
@@ -246,11 +279,35 @@ export function textToolCalls(text, names) {
 /**
  * Walk the route: try each { provider, model } in order and hand over to the next one
  * when a provider is rate limited, out of credit, down or missing a key.
- * Hand-over only happens before any text has been shown for this step.
+ * A reply that breaks off halfway is dropped and the step runs again on the next one. No tool has run by then, so nothing happens twice.
+ * When every model is at a short limit, it waits for the first one to come back.
  */
+const fits = new Map(); // "provider/model" -> characters of conversation it accepts, learned when it said "too long"
+/** Wait, unless the user stops it first. */
+const pause = (ms, signal) => new Promise((ok, no) => {
+  if (signal?.aborted) return no(signal.reason);
+  const stop = () => { clearTimeout(t); no(signal.reason); }, t = setTimeout(() => { signal?.removeEventListener('abort', stop); ok(); }, ms);
+  signal?.addEventListener('abort', stop, { once: true });
+});
 const resting = new Map(); // "provider/model" -> time it can be tried first again
 
-export async function routed({ route, cfg, onSwitch, on = {}, told, ...rest }) {
+export async function routed(req) {
+  const waits = req.wait === false ? 0 : 3;
+  for (let n = 0; ; n++) {
+    const tried = [];
+    try { return await pass(req, tried); } catch (e) {
+      if (req.signal?.aborted || n >= waits || !tried.length) throw e;
+      const soon = tried.filter((t) => t.e.status === 429 && !t.e.daily).map((t) => ({ r: t.r, ms: (t.e.wait || 15 * 2 ** n) * 1000 + 300 })).sort((a, b) => a.ms - b.ms)[0];
+      if (!soon || soon.ms > TIMEOUTS.limit()) throw e;
+      req.onWait?.({ via: soon.r, seconds: Math.ceil(soon.ms / 1000) });
+      await pause(soon.ms, req.signal);
+      resting.delete(soon.r.provider + '/' + soon.r.model);
+    }
+  }
+}
+
+/** messages may be a list, or a function that gives a list no longer than so many characters. */
+async function pass({ route, cfg, onSwitch, on = {}, told, messages, ...rest }, tried) {
   const now = Date.now();
   const all = route.filter((r) => { const p = byId(r.provider); return p && ready(p, cfg); });
   // Models that just failed, or that a check found dead, go to the back of the line, so no step waits for them first.
@@ -270,25 +327,32 @@ export async function routed({ route, cfg, onSwitch, on = {}, told, ...rest }) {
   let last;
   for (let i = 0; i < usable.length; i++) {
     const r = usable[i];
+    const id = r.provider + '/' + r.model, list = typeof messages === 'function' ? messages(fits.get(id)) : messages;
     let shown = false; const began = Date.now(); let first = 0;
-    const wrap = { text: (d) => { shown = true; first ||= Date.now(); on.text?.(d); }, think: (d) => { shown = true; first ||= Date.now(); on.think?.(d); } };
+    const wrap = { text: (d) => { shown = true; first ||= Date.now(); on.text?.(d); }, think: (d) => { first ||= Date.now(); on.think?.(d); } };
     try {
-      const out = await complete({ ...rest, cfg, provider: r.provider, model: r.model, on: wrap });
+      const out = await complete({ ...rest, messages: list, cfg, provider: r.provider, model: r.model, on: wrap });
       remember(r, 'ok', (first || Date.now()) - began);
       return { ...out, via: r };
     } catch (e) {
       if (rest.signal?.aborted) throw e;
-      last = e;
+      if (e instanceof ProviderError && shown) e.partial = true;
+      // Too long for this model: send it a shorter version before giving the job to another one.
+      if (e.overflow && typeof messages === 'function') {
+        const sent = JSON.stringify(list).length, room = Math.floor(Math.min(sent * 0.6, e.maxTokens ? e.maxTokens * 2.4 : Infinity));
+        if (room > 8000 && JSON.stringify(messages(room)).length < sent * 0.9) { fits.set(id, room); i--; continue; }
+      }
+      last = e; tried.push({ r, e });
       if (e instanceof ProviderError && stateOf(e) && !shown) remember(r, stateOf(e));
-      if (e instanceof ProviderError && e.passOn) {
-        resting.set(r.provider + '/' + r.model, Date.now() + (e.status === 429 ? 60_000 : 5 * 60_000));
+      if (e instanceof ProviderError && e.passOn && !e.overflow && !e.empty) {
+        resting.set(r.provider + '/' + r.model, Date.now() + (e.status === 429 ? Math.min(Math.max(e.wait * 1000, 60_000), 60 * 60_000) : 5 * 60_000));
         await warmLists(cfg);
         const twin = twinOf(r, cfg, (x) => resting.get(x.provider + '/' + x.model) > Date.now());
         if (twin && !usable.slice(0, i + 1).some((x) => same(x, twin))) { const at = usable.findIndex((x) => same(x, twin)); if (at > 0) usable.splice(at, 1); usable.splice(i + 1, 0, twin); }
       }
       const next = usable[i + 1];
-      if (shown || !(e instanceof ProviderError) || !e.passOn || !next) throw e;
-      onSwitch?.({ from: r, to: next, reason: switchReason(e), error: e.message });
+      if (!(e instanceof ProviderError) || !e.passOn || !next) throw e;
+      onSwitch?.({ from: r, to: next, reason: switchReason(e), error: e.message, partial: shown });
     }
   }
   throw last;

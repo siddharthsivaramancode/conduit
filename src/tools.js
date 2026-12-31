@@ -1,21 +1,25 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { fetchPage, htmlText, isLocalUrl, system32 } from './safe.js';
+import { fetchPage, htmlText, isLocalUrl, system32, which } from './safe.js';
 import { search, SKIP, isBinary } from './search.js';
 
 const MAX_OUT = 30_000;
 const MAX_FILE = 10_000_000;
 
 const clip = (s, n = MAX_OUT) => (s.length > n ? s.slice(0, n) + `\n… (${s.length - n} more characters cut)` : s);
+/** Command output is cut in the middle: how it ended, such as the list of failed tests, matters most. */
+const clipMiddle = (s, n = MAX_OUT) => (s.length > n ? `${s.slice(0, n * 0.3)}\n… (${s.length - n} characters cut here) …\n${s.slice(-n * 0.7)}` : s);
 
 /** Find the shell to run commands in: Git Bash on Windows when present, else the system shell. */
 function shell() {
   if (process.platform !== 'win32') return { cmd: process.env.SHELL || '/bin/bash', args: (c) => ['-lc', c], name: 'bash' };
-  for (const p of ['C:\\Program Files\\Git\\bin\\bash.exe', 'C:\\Program Files (x86)\\Git\\bin\\bash.exe']) {
+  const own = process.env.LOCALAPPDATA ? [path.join(process.env.LOCALAPPDATA, 'Programs\\Git\\bin\\bash.exe')] : []; // installed for one user
+  const git = which('git'), beside = git ? [path.join(path.dirname(git), '..', 'bin', 'bash.exe')] : [];
+  for (const p of ['C:\\Program Files\\Git\\bin\\bash.exe', 'C:\\Program Files (x86)\\Git\\bin\\bash.exe', ...own, ...beside]) {
     if (fs.existsSync(p)) return { cmd: p, args: (c) => ['-lc', c], name: 'bash (Git Bash on Windows)' };
   }
-  return { cmd: system32('WindowsPowerShell\\v1.0\\powershell.exe'), args: (c) => ['-NoProfile', '-Command', c], name: 'PowerShell' };
+  return { cmd: system32('WindowsPowerShell\\v1.0\\powershell.exe'), args: (c) => ['-NoProfile', '-Command', c], name: 'Windows PowerShell 5.1 (join commands with ; because && does not work)' };
 }
 export const SHELL = shell();
 
@@ -39,9 +43,61 @@ export function badArgs(tool, args) {
     const v = Object.hasOwn(args, k) ? args[k] : undefined;
     if (v === undefined || v === null) { if (tool.required?.includes(k)) return `The argument "${k}" is missing.`; continue; }
     const want = p.type === 'integer' ? 'number' : p.type;
+    // Small models often send "50" for 50.
+    if (want === 'number' && typeof v === 'string' && /^\d{1,9}$/.test(v.trim())) { args[k] = Number(v); continue; }
+    if (want === 'boolean' && (v === 'true' || v === 'false')) { args[k] = v === 'true'; continue; }
     if (typeof v !== want && ['string', 'number', 'boolean'].includes(want)) return `The argument "${k}" must be a ${want}.`;
   }
   return null;
+}
+
+/** Line numbers a model copied from read_file into its edit. */
+const unnumber = (s) => { const l = s.split('\n'), full = l.filter((x) => x.trim()); return full.length && full.every((x) => /^\s{0,5}\d+  /.test(x)) ? l.map((x) => x.replace(/^\s{0,5}\d+  /, '')).join('\n') : null; };
+const indentOf = (s) => s.match(/^[ \t]*/)[0];
+
+/**
+ * Turn a model's edit into one that matches the file exactly. Models often get the spaces slightly wrong, so when the
+ * exact text is missing, line numbers, trailing spaces and then indentation are ignored, but only if one place fits.
+ * Returns { path, old_string, new_string, replace_all }, or throws with the closest lines.
+ */
+export function fitEdit(src, a) {
+  const crlf = src.includes('\r\n'), norm = (s) => (crlf ? s.replace(/\r?\n/g, '\r\n') : s);
+  if (!a.old_string) throw new Error('old_string is empty. Copy the text you want to change, or use write_file for a new file.');
+  const done = (o, n) => ({ ...a, old_string: o, new_string: n });
+  const many = (n) => new Error(`old_string appears ${n} times in ${a.path}. Add more surrounding text, or set replace_all.`);
+  const tries = [[a.old_string, a.new_string]], bare = unnumber(a.old_string);
+  if (bare !== null) tries.push([bare, unnumber(a.new_string) ?? a.new_string]);
+  for (const [o, n] of tries) {
+    const count = src.split(norm(o)).length - 1;
+    if (count > 1 && !a.replace_all) throw many(count);
+    if (count) return done(norm(o), norm(n));
+  }
+  const [o, n] = tries.at(-1), eol = crlf ? '\r\n' : '\n';
+  const want = o.replace(/\r/g, '').replace(/^\n+|\s+$/g, '').split('\n'), have = src.split('\n');
+  if (want.some((l) => l.trim())) for (const same of [(x, y) => x.trimEnd() === y.trimEnd(), (x, y) => x.trim() === y.trim()]) {
+    const at = [];
+    for (let i = 0; i + want.length <= have.length; i++) if (want.every((w, j) => same(have[i + j], w))) at.push(i);
+    if (at.length > 1) throw many(at.length);
+    if (!at.length) continue;
+    const found = have.slice(at[0], at[0] + want.length).join('\n').replace(/\r$/, '');
+    if (src.split(found).length > 2) throw many(src.split(found).length - 1);
+    // Keep the file's own indentation in the new text.
+    const k = want.findIndex((l) => l.trim()), from = indentOf(want[k]), to = indentOf(have[at[0] + k]);
+    const fresh = n.replace(/\r/g, '').replace(/^\n+|\s+$/g, '').split('\n').map((l) => (from !== to && l.trim() && l.startsWith(from) ? to + l.slice(from.length) : l)).join(eol);
+    return done(found, fresh);
+  }
+  const words = new Set(o.match(/\w{3,}/g) || []);
+  let best = 0, line = -1;
+  have.forEach((_, i) => { const w = new Set(have.slice(i, i + want.length).join(' ').match(/\w{3,}/g) || []); let hit = 0; for (const x of words) if (w.has(x)) hit++; if (hit > best) { best = hit; line = i; } });
+  const near = best >= Math.max(1, words.size / 3) ? `\nThe closest lines are:\n${have.slice(Math.max(0, line - 2), line + Math.min(want.length, 30) + 2).join('\n').replace(/\r/g, '').slice(0, 3000)}\nCopy them exactly, without line numbers.` : ' Read the file again and copy the text exactly.';
+  throw new Error(`old_string was not found in ${a.path}.${near}`);
+}
+
+/** The text of a file that is about to be edited. Other encodings would come back damaged, so they are refused. */
+export function readForEdit(file, name) {
+  const buf = fs.readFileSync(file), src = buf.toString('utf8');
+  if (!Buffer.from(src, 'utf8').equals(buf)) throw new Error(`${name} is not a UTF-8 text file, so editing it here would damage it.`);
+  return src;
 }
 
 export const TOOLS = {
@@ -59,8 +115,13 @@ export const TOOLS = {
       const lines = buf.toString('utf8').split(/\r?\n/);
       const from = Math.max(1, a.offset || 1);
       const to = Math.min(lines.length, from - 1 + (a.limit || 2000));
-      const body = lines.slice(from - 1, to).map((l, i) => `${String(from + i).padStart(5)}  ${l}`).join('\n');
-      return clip(body) + (to < lines.length ? `\n(${lines.length - to} more lines; read again with offset ${to + 1})` : '');
+      const out = []; let size = 0, last = from - 1;
+      for (const l of lines.slice(from - 1, to)) {
+        const s = clip(`${String(last + 1).padStart(5)}  ${l}`, MAX_OUT - 100);
+        if (out.length && size + s.length > MAX_OUT) break;
+        out.push(s); size += s.length + 1; last++;
+      }
+      return out.join('\n') + (last < lines.length ? `\n(${lines.length - last} more lines; read again with offset ${last + 1})` : '');
     },
   },
 
@@ -87,15 +148,8 @@ export const TOOLS = {
     target: (a) => a.path,
     run(a, ctx) {
       const file = ctx.resolve(a.path);
-      const src = fs.readFileSync(file, 'utf8');
-      const crlf = src.includes('\r\n');
-      const norm = (s) => (crlf ? s.replace(/\r?\n/g, '\r\n') : s);
-      const oldS = norm(a.old_string);
-      const count = src.split(oldS).length - 1;
-      if (!count) throw new Error(`old_string was not found in ${a.path}. Read the file again and copy the text exactly.`);
-      if (count > 1 && !a.replace_all) throw new Error(`old_string appears ${count} times in ${a.path}. Add more surrounding text, or set replace_all.`);
-      const out = a.replace_all ? src.split(oldS).join(norm(a.new_string)) : src.replace(oldS, () => norm(a.new_string));
-      fs.writeFileSync(file, out);
+      const src = readForEdit(file, a.path), e = fitEdit(src, a), parts = src.split(e.old_string), count = parts.length - 1;
+      fs.writeFileSync(file, parts.join(e.new_string));
       return `Edited ${a.path} (${count} place${count > 1 ? 's' : ''}).`;
     },
   },
@@ -136,7 +190,7 @@ export const TOOLS = {
 
   shell: {
     kind: 'run',
-    description: `Run a command in ${SHELL.name}, in the project folder. Use it for tests, builds, git and installs. Avoid commands that wait for input.`,
+    description: `Run a command in ${SHELL.name}, in the project folder. Use it for tests, builds, git and installs. Avoid commands that wait for input. Start servers in the background with &.`,
     params: { command: { type: 'string' }, timeout_seconds: { type: 'integer', description: 'default 120' } },
     required: ['command'],
     target: (a) => a.command,
@@ -147,11 +201,22 @@ export const TOOLS = {
         const add = (d) => { const t = d.toString(); if (out.length < 2_000_000) { out += t; ctx.onOutput?.(t); } };
         child.stdout.on('data', add);
         child.stderr.on('data', add);
-        const kill = () => killTree(child);
+        let ended = false;
+        const end = (code, note = '') => {
+          if (ended) return; ended = true; clearTimeout(timer); ctx.signal?.removeEventListener('abort', kill);
+          resolve(clipMiddle(out.trim() || '(no output)') + note + `\n[exit code ${code}]`);
+        };
+        const kill = () => { killTree(child); setTimeout(() => end(child.exitCode ?? 'none, stopped'), 3000).unref(); };
         const timer = setTimeout(() => { out += '\n(timed out)'; kill(); }, Math.min(1800, Math.max(1, Number(a.timeout_seconds) || 120)) * 1000);
         ctx.signal?.addEventListener('abort', kill, { once: true });
         child.on('error', (e) => { clearTimeout(timer); resolve(`Could not start the shell: ${e.message}`); });
-        child.on('close', (code) => { clearTimeout(timer); resolve(clip(out.trim() || '(no output)') + `\n[exit code ${code}]`); });
+        child.on('close', (code) => end(code));
+        // A server started with & keeps the output open for good. The command itself is over once the shell has ended.
+        child.on('exit', (code) => setTimeout(() => {
+          if (ended) return;
+          for (const s of [child.stdout, child.stderr]) { s.removeListener('data', add); s.resume(); s.unref?.(); }
+          end(code, '\n(Something it started is still running in the background.)');
+        }, 1500));
       });
     },
   },

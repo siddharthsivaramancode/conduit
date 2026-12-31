@@ -28,7 +28,8 @@ async function projectFolder() {
   const given = argValue('--cwd') || argValue('-C') || process.env.CONDUIT_CWD;
   if (given || !app.isPackaged || SMOKE) return path.resolve(given || process.cwd());
   let last = ''; try { last = fs.readFileSync(LAST, 'utf8').trim(); } catch {}
-  const r = await dialog.showOpenDialog({ title: 'Choose the project folder to open in Conduit', buttonLabel: 'Open project', properties: ['openDirectory', 'createDirectory'], ...(last && fs.existsSync(last) ? { defaultPath: last } : {}) });
+  try { if (last && fs.statSync(last).isDirectory()) return last; } catch {} // carry on where the user was; the folder button changes it
+  const r = await dialog.showOpenDialog({ title: 'Choose the project folder to open in Conduit', buttonLabel: 'Open project', properties: ['openDirectory', 'createDirectory'] });
   if (r.canceled || !r.filePaths[0]) return null;
   try { fs.mkdirSync(HOME, { recursive: true }); fs.writeFileSync(LAST, r.filePaths[0]); } catch {}
   return r.filePaths[0];

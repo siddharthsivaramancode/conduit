@@ -107,8 +107,15 @@ test('team: a free model reads, then asks before it writes', async () => {
   const ask = await until(() => events.find((e) => e.type === 'permission'), 'question'); assert.equal(fs.readFileSync(path.join(project, 'cart.js'), 'utf8'), 'one\n');
   assert.equal((await call('/api/team')).jobs.find((x) => x.id === k.id).state, 'asking');
   await assert.rejects(call('/api/cwd', { path: base }), /Stop|first/);
+  const open = await call('/api/chat/history', { id: ask.chat }); assert.equal(open.asks[0].id, ask.data.id); assert.equal(open.asks[0].always, ask.data.always); // a window opened now can still answer
+  assert.equal((await call('/api/state')).chats.find((c) => c.id === ask.chat).asking, true);
   await call('/api/chat/answer', { id: ask.chat, pid: ask.data.id, answer: 'yes' });
   assert.equal((await finished(k.id)).state, 'done'); assert.equal(fs.readFileSync(path.join(project, 'cart.js'), 'utf8'), 'two\n');
+  const turn = (await call('/api/chat/history', { id: ask.chat })).turns.at(-1); assert.deepEqual(turn.changed, ['cart.js']);
+  assert.deepEqual((await call('/api/chat/undo', { id: ask.chat, turn: turn.turn })).undone, ['cart.js']); assert.equal(fs.readFileSync(path.join(project, 'cart.js'), 'utf8'), 'one\n');
+  // Auto in one chat stays in that chat, and a saved chat keeps its mode.
+  const usual = (await call('/api/state')).mode; await call('/api/chat/mode', { id: ask.chat, mode: 'auto' }); assert.equal((await call('/api/state')).mode, usual);
+  await call('/api/chat/close', { id: ask.chat }); await call('/api/chat/open', { id: ask.chat }); assert.equal((await call('/api/chat/history', { id: ask.chat })).mode, 'auto');
 });
 
 test('team: stop, failures, limits and unknown agents', async () => {

@@ -8,7 +8,7 @@ import { PROVIDERS, baseURL, byId, isCommunity, keyFor, knownModels, listModels,
 const FILE = path.join(HOME, 'health.json');
 const MIN = 60_000;
 /** How long each finding is believed. "gone" is a fact about the account, the others pass. */
-const TRUST = { ok: 6 * 60 * MIN, slow: 30 * MIN, down: 10 * MIN, credit: 60 * MIN, gone: 24 * 60 * MIN };
+const TRUST = { ok: 6 * 60 * MIN, slow: 30 * MIN, down: 10 * MIN, credit: 6 * 60 * MIN, gone: 24 * 60 * MIN };
 const WORDS = { slow: 'too slow right now', down: 'having problems', credit: 'needs credit there', gone: 'not on your account' };
 
 let known = null, saving = null;
@@ -39,6 +39,8 @@ export const stateOf = (e) => (e?.status === 404 || e?.status === 410 ? 'gone' :
 /** The last finding that is still fresh: { state, ms, at }, or null. */
 export function healthOf(r) { const h = all().get(keyOf(r)); return h && Date.now() - h.at < TRUST[h.state] ? h : null; }
 export const isBad = (r) => { const h = healthOf(r); return !!h && h.state !== 'ok'; };
+/** Models worth offering: free, and not just turned down for costing more than the free balance. */
+export const offered = (p, models) => models.filter((m) => modelAllowed(p, m) && healthOf({ provider: p.id, model: m })?.state !== 'credit');
 export const healthWord = (r) => WORDS[healthOf(r)?.state] || '';
 
 /** Working models first, untested ones next, failing ones last. The order inside each group stays. */

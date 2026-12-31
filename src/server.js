@@ -14,7 +14,7 @@ import { detect, runHeadless, openWindow } from './crew.js';
 import { SHELL, killTree } from './tools.js';
 import { safePath, isInside, realPath, which, childEnv, plain, openUrl } from './safe.js';
 import { search } from './search.js';
-import { checkModels, healthOf, isBad, needsCheck, sortByHealth, tryModel, twinOf } from './health.js';
+import { checkModels, healthOf, isBad, needsCheck, offered, sortByHealth, tryModel, twinOf } from './health.js';
 import { trash, restore, emptyOld } from './trash.js';
 import { actOf, brain, followClaude, hasClaude, inProject as onMap, recall } from './brain.js';
 import { boardFile, brief, clearBoard, post, readBoard, runClaude } from './team.js';
@@ -24,7 +24,7 @@ import { VERSION, APP } from './meta.js';
 
 const UI = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ui');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.png': 'image/png' };
-const EVENTS = ['text', 'think', 'tool', 'tool_output', 'tool_done', 'permission', 'switch', 'step', 'done', 'error', 'notice', 'usage'];
+const EVENTS = ['text', 'think', 'tool', 'tool_output', 'tool_done', 'permission', 'switch', 'step', 'done', 'error', 'notice', 'usage', 'answered', 'wait'];
 const HEADERS = {
   'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY',
   'cross-origin-opener-policy': 'same-origin', 'cross-origin-resource-policy': 'same-origin',
@@ -126,9 +126,8 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
   function wire(agent) {
     agent.on('tool', (d) => { if (d.name !== 'task') act(agent.jobAs || { id: agent.id, name: (agent.via || agent.route[0])?.provider === 'claude' ? 'Claude Code' : String(agent.via?.model || agent.route[0]?.model || 'Conduit').split('/').pop().replace(/[:-]free$/, ''), wire: wireOf(agent.via?.provider || agent.route[0]?.provider) }, actOf(String(d.name), { path: d.target })); });
     for (const e of ['done', 'error']) agent.on(e, () => { if (!agent.jobAs) broadcast('team_act', { id: agent.id, kind: 'gone', at: Date.now() }); });
-    for (const e of EVENTS) agent.on(e, (d) => broadcast(e, e === 'error' ? { message: d.message } : e === 'notice' ? { message: d } : d, agent.id));
-    agent.on('done', () => broadcast('chats', chatList()));
-    agent.on('error', () => broadcast('chats', chatList()));
+    for (const e of EVENTS) agent.on(e, (d) => broadcast(e, e === 'error' ? { message: d.message, changed: d.changed, turn: d.turn } : e === 'notice' ? { message: d } : d, agent.id));
+    for (const e of ['done', 'error', 'permission', 'answered']) agent.on(e, () => broadcast('chats', chatList()));
     chats.set(agent.id, agent);
     return agent;
   }
@@ -145,7 +144,7 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
   });
 
   function chatList() {
-    const open = [...chats.values()].map((a) => ({ id: a.id, title: a.title || 'New chat', busy: a.busy, open: true, updated: Date.now(), mode: a.mode, route: routeView(a.route), via: a.via || null }));
+    const open = [...chats.values()].map((a) => ({ id: a.id, title: a.title || 'New chat', busy: a.busy, asking: a.asking.size > 0, open: true, updated: Date.now(), mode: a.mode, route: routeView(a.route), via: a.via || null }));
     const saved = listSessions(project).filter((s) => !chats.has(s.id)).slice(0, 500).map(({ id, title, updated }) => ({ id, title: plain(title), updated, open: false }));
     return [...open.filter((c) => c.title !== 'New chat' || c.busy || chats.get(c.id).messages.length), ...saved];
   }
@@ -242,7 +241,7 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
     route.forEach((r) => { const p = byId(r.provider); if (!p) return; had.add(p.id); out.push({ id: `model:${r.provider}/${r.model}`, group: 'Your route', name: r.model === 'default' ? 'Claude Code' : name(r.model), on: p.name, wire: wireOf(p.id), provider: p.id, ...r }); });
     for (const p of PROVIDERS) {
       if (had.has(p.id) || p.engine === 'claude' || !(p.local ? await localUp(p) : ready(p, cfg))) continue;
-      const list = sortByHealth(p.id, (await listModels(p, cfg)).filter((m) => modelAllowed(p, m)));
+      const list = sortByHealth(p.id, offered(p, await listModels(p, cfg)));
       if (list[0]) out.push({ id: `model:${p.id}/${list[0]}`, group: 'Other keys', name: p.name, on: name(list[0]), wire: wireOf(p.id), provider: p.id, model: list[0] });
     }
     if (!had.has('claude')) out.push({ id: 'model:claude/haiku', group: 'Claude Code', name: 'Claude Code', on: 'one short question, on your plan', wire: CLAUDE_WIRE, provider: 'claude', model: 'haiku' });
@@ -280,7 +279,7 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
     'GET /api/catalog': async () => {
       const groups = await Promise.all(PROVIDERS.map(async (p) => {
         const ok = p.local ? await localUp(p) : ready(p, cfg);
-        const models = (ok ? await listModels(p, cfg) : p.models.slice()).filter((m) => modelAllowed(p, m));
+        const models = offered(p, ok ? await listModels(p, cfg) : p.models.slice());
         const health = {}; for (const m of models) { const s = healthOf({ provider: p.id, model: m }); if (s) health[m] = { state: s.state, ms: s.ms }; }
         return { id: p.id, name: p.name, free: p.free, ready: ok, engine: p.engine || null, local: !!p.local, signup: p.signup, models: sortByHealth(p.id, models), community: models.filter(isCommunity), health, ...(p.engine === 'claude' ? { info: Object.fromEntries(claudePlan().map((m) => [m.id, m])) } : {}), probe: ok && !!p.probe, stale: ok && needsCheck(p, models) };
       }));
@@ -435,11 +434,14 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
       const s = loadSession(b.id); if (!s) throw new Error('Conversation not found');
       const base = await defaultRoute(cfg);
       // A chat Claude was answering stays with Claude.
-      const route = s.via?.provider === 'claude' ? [s.via, ...base.filter((r) => r.provider !== 'claude')] : base;
-      wire(new Agent({ cwd: project, cfg, route: route.map((r) => ({ ...r })), mode: cfg.mode || 'ask', session: s }));
+      const own = cleanRoute(s.route);
+      const route = own.length ? own : s.via?.provider === 'claude' ? [s.via, ...base.filter((r) => r.provider !== 'claude')] : base;
+      wire(new Agent({ cwd: project, cfg, route: route.map((r) => ({ ...r })), mode: MODES.includes(s.mode) ? s.mode : 'ask', session: s }));
       return { id: b.id };
     },
-    'POST /api/chat/history': async (b) => { const a = chatOf(b.id); return { messages: a.messages, route: routeView(a.route), mode: a.mode, busy: a.busy, via: a.via || null, title: a.title, usage: a.usage }; },
+    'POST /api/chat/history': async (b) => { const a = chatOf(b.id); return { messages: a.messages, route: routeView(a.route), mode: a.mode, busy: a.busy, via: a.via || null, title: a.title, usage: a.usage, asks: [...a.asking.values()], turns: a.turns.map((t) => ({ turn: t.id, changed: t.files.map((f) => a.short(f.file)) })) }; },
+    /** Put back the files one answer changed. */
+    'POST /api/chat/undo': async (b) => chatOf(b.id).undoTurn(b.turn ? String(b.turn) : undefined),
     'POST /api/chat/rename': async (b) => {
       const title = String(b.title || '').replace(/\s+/g, ' ').trim().slice(0, 80);
       if (!title) throw new Error('Title is empty');
@@ -495,12 +497,12 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
     },
     'POST /api/chat/mode': async (b) => {
       if (!MODES.includes(b.mode)) throw new Error('Unknown mode');
-      const a = chatOf(b.id); a.mode = b.mode; cfg = update((x) => { x.mode = b.mode; }); for (const c of chats.values()) c.cfg = cfg;
+      const a = chatOf(b.id); a.mode = b.mode; a.save(); // for this chat only: Auto here must not switch on Auto everywhere
       return { mode: a.mode };
     },
     'POST /api/chat/close': async (b) => { const a = chats.get(b.id); if (a?.busy) throw new Error('Stop it first'); a?.save(); chats.delete(b.id); broadcast('chats', chatList()); return { ok: true }; },
     'POST /api/defaults': async (b) => {
-      cfg = update((x) => { if (b.route) x.route = cleanRoute(b.route); if (b.helper) x.helper = cleanRoute(b.helper); });
+      cfg = update((x) => { if (b.route) x.route = cleanRoute(b.route); if (b.helper) x.helper = cleanRoute(b.helper); if (MODES.includes(b.mode)) x.mode = b.mode; });
       for (const c of chats.values()) c.cfg = cfg;
       return state();
     },
@@ -524,6 +526,13 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
       for (const c of chats.values()) c.cfg = cfg;
       return state();
     },
+    /** Folders that already have chats, latest first. */
+    'GET /api/projects': async () => {
+      const seen = new Map();
+      for (const s of listSessions()) if (s.cwd && !seen.has(path.resolve(s.cwd).toLowerCase())) seen.set(path.resolve(s.cwd).toLowerCase(), path.resolve(s.cwd));
+      seen.delete(project.toLowerCase());
+      return { projects: [...seen.values()].filter((d) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } }).slice(0, 12) };
+    },
     'POST /api/cwd': async (b) => {
       if ([...chats.values()].some((a) => a.busy)) throw new Error('Stop the running chats first');
       if (crewCtl) throw new Error('Stop the running hand-off first');
@@ -533,6 +542,7 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
       if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new Error('That folder does not exist');
       for (const a of chats.values()) a.save();
       chats.clear(); jobs.clear(); edits.clear(); project = dir; follow();
+      try { fs.writeFileSync(path.join(HOME, 'last-project.txt'), dir); } catch {} // the desktop app opens here next time
       return state();
     },
     'POST /api/hand': async (b) => {
@@ -625,6 +635,7 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
     send(200, fs.readFileSync(file), type);
   }
 
+  server.keepAliveTimeout = 65_000; // the window keeps its connection between clicks
   await new Promise((ok, no) => { server.once('error', no); server.listen(port, '127.0.0.1', ok); });
   if (!quiet) console.log(`\n  ${APP} is running in its own window. Keep this terminal open.\n  If no window opened, use this link once: ${link()}\n`);
   if (open) openAppWindow(link());

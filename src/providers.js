@@ -1,6 +1,9 @@
 // Every provider here speaks the OpenAI chat-completions format, so one client covers all of them.
 // "models" are starting suggestions only: Conduit asks each provider for its live model list.
 
+import fs from 'node:fs';
+import path from 'node:path';
+import { HOME } from './config.js';
 import { opencodeBin, opencodeModels } from './engines/opencode.js';
 import { claudeUp, claudeModels, CLAUDE_MODELS, EFFORTS } from './engines/claude.js';
 import { isLocalUrl } from './safe.js';
@@ -59,6 +62,8 @@ export const PROVIDERS = [
     keyEnv: 'GEMINI_API_KEY', signup: 'https://aistudio.google.com/apikey',
     free: 'Free tier with a Google account',
     models: ['gemini-helium', 'gemini-3.5-flash-lite', 'gemini-3-flash-preview', 'gemini-3.1-flash-lite', 'gemini-3.1-flash-lite-preview', 'gemini-3.7-flash', 'gemini-4-helium', 'gemini-flash-latest', 'gemini-flash-lite-latest', 'gemini-robotics-er-2-preview'],
+    // Google's free tier leaves these out: it answers "limit: 0". Checked in December 2026.
+    onlyFree: (m) => !/(?:^|-)pro(?:-|$)|^gemini-4-(?:carbon|neon|argon)|omni/i.test(modelId(m)),
     onlyChat: chatOnly((m, id) => !STALE_GEMINI_ID.test(id)),
   },
   {
@@ -90,6 +95,7 @@ export const PROVIDERS = [
     keyEnv: 'ZAI_API_KEY', signup: 'https://z.ai/manage-apikey/apikey-list',
     free: 'Free Flash models',
     models: ['glm-4.7-flash', 'glm-4.5-flash'],
+    onlyFree: (m) => /-flash$/i.test(modelId(m)),
     listPath: null,
   },
   {
@@ -97,6 +103,7 @@ export const PROVIDERS = [
     keyEnv: 'POLLINATIONS_API_KEY', signup: 'https://enter.pollinations.ai',
     free: '2,000 requests a day with a Quest balance',
     openKey: true, models: ['deepseek/deepseek-v4.1-flash-1017', 'moonshotai/kimi-k3.1-pro', 'z-ai/glm-5.3', 'minimax/minimax-m3'],
+    onlyFree: (m) => m?.paid_only !== true && !/:paid$/i.test(modelId(m)),
     onlyChat: chatOnly((m) => {
       if (!m || typeof m !== 'object') return true;
       if (m.category !== undefined && m.category !== 'text') return false;
@@ -109,12 +116,15 @@ export const PROVIDERS = [
     id: 'opencode', name: 'OpenCode', engine: 'opencode', keyless: true, signup: 'https://opencode.ai',
     free: 'Free models through OpenCode, no key needed',
     models: ['opencode/deepseek-v4.1-flash-free', 'opencode/big-pickle'],
+    onlyFree: (m) => /(?:\/free|:free|-free)$|^opencode\/big-pickle$/i.test(modelId(m)),
   },
   {
     // Never on a route by itself: it uses the user's own plan, so they pick it.
     id: 'claude', name: 'Claude Code', engine: 'claude', keyless: true, signup: 'https://claude.com/claude-code',
     free: 'Runs on your own Claude plan',
     models: CLAUDE_MODELS,
+    // Fable is billed on top of the plan, as usage credits.
+    onlyFree: (m) => !/fable/i.test(modelId(m)),
   },
   {
     id: 'ollama', name: 'Ollama (this PC)', baseURL: 'http://127.0.0.1:11434/v1',
@@ -173,11 +183,31 @@ export function keySource(p, cfg = {}) {
   return '';
 }
 
+// A provider's own list knows prices that a model's name does not show. Where the two disagree, the list is remembered.
+const FREE_FILE = path.join(HOME, 'free.json');
+let priced = null;
+function prices() {
+  if (priced) return priced;
+  priced = new Map();
+  try { for (const [k, v] of Object.entries(JSON.parse(fs.readFileSync(FREE_FILE, 'utf8')))) if (typeof v === 'boolean') priced.set(k, v); } catch {}
+  return priced;
+}
+function learnPrices(p, list) {
+  const known = prices(); let changed = false;
+  for (const m of list) {
+    const id = modelId(m); if (!id) continue;
+    const k = `${p.id}/${id}`, free = !!p.onlyFree(m), differs = free !== !!p.onlyFree({ id });
+    if (differs ? known.get(k) !== free : known.has(k)) { changed = true; if (differs) known.set(k, free); else known.delete(k); }
+  }
+  if (!changed || !p.baseURL?.startsWith('https:')) return;
+  try { fs.mkdirSync(HOME, { recursive: true, mode: 0o700 }); fs.writeFileSync(FREE_FILE, JSON.stringify(Object.fromEntries([...known].filter(([k]) => byId(k.slice(0, k.indexOf('/')))?.baseURL?.startsWith('https:')))), { mode: 0o600 }); } catch {}
+}
+
 /** Does a provider allow this model (e.g. free-only providers reject paid models, all reject non-chat ones)? */
 export function modelAllowed(p, model) {
   if (!p || !model) return false;
   const ref = { id: String(model) };
-  if (p.onlyFree && !p.onlyFree(ref)) return false;
+  if (p.onlyFree && !(prices().get(`${p.id}/${ref.id}`) ?? p.onlyFree(ref))) return false;
   if (p.onlyChat && !p.onlyChat(ref)) return false;
   return true;
 }
@@ -215,8 +245,8 @@ export const knownModels = (p) => cache.get(p.id)?.models || p.models;
 
 /** Ask a provider for its live model list. Falls back to the built-in suggestions. */
 export async function listModels(p, cfg = {}, { timeout = 6000 } = {}) {
-  if (p.engine === 'claude') return (await claudeModels()).map((m) => m.id);
-  if (p.engine === 'opencode') { const l = await opencodeModels(); return l.length ? l : p.models.slice(); }
+  if (p.engine === 'claude') return (await claudeModels()).map((m) => m.id).filter((m) => modelAllowed(p, m));
+  if (p.engine === 'opencode') { const l = (await opencodeModels()).filter((m) => modelAllowed(p, m)); return l.length ? l : p.models.slice(); }
   const hit = cache.get(p.id);
   if (hit && Date.now() - hit.at < 10 * 60_000) return hit.models;
   if (p.listPath === null || (!ready(p, cfg) && !p.publicList)) return p.models.slice();
@@ -229,6 +259,7 @@ export async function listModels(p, cfg = {}, { timeout = 6000 } = {}) {
     if (!res.ok) throw new Error(String(res.status));
     const body = await res.json();
     let list = Array.isArray(body) ? body : body.data || body.models || [];
+    if (p.onlyFree) learnPrices(p, list);
     if (p.onlyFree) list = list.filter(p.onlyFree);
     if (p.onlyChat) list = list.filter(p.onlyChat);
     const ids = list.map(modelId).filter(Boolean);
