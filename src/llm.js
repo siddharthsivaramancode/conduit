@@ -38,6 +38,7 @@ export function switchReason(e) {
   if (e.status === 429) return 'rate limit';
   if (e.status === 402) return /requires usage credits/i.test(e.message) ? 'it needs paid usage credits on your Claude plan' : 'credit limit';
   if (e.status === 408) return 'timeout';
+  if (e.status === 401 && /is not signed in/.test(e.message)) return 'not signed in';
   if (e.status) return `error ${e.status}`;
   return 'unreachable';
 }

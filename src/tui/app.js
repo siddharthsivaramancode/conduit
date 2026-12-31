@@ -12,6 +12,8 @@ import { PROVIDERS, keyNames, byId, ready, listModels, localUp, useCustom, verif
 import { claudeName } from '../engines/claude.js';
 import { loadConfig, update, configPath, listSessions, loadSession } from '../config.js';
 import { detect, runHeadless, openWindow } from '../crew.js';
+import { linkMember, memberList, memberModel, unlinkMember } from '../engines/members.js';
+import { checkFor, setCheck, suggestChecks } from '../check.js';
 import { APP, VERSION } from '../meta.js';
 import { Screen } from './screen.js';
 import { c, b, T, fg, strip, width, cut, pad, wrap, diffLines, hunks, MdLines } from './text.js';
@@ -33,13 +35,16 @@ const COMMANDS = [
   ['Session', '/diff', 'Files changed in this session', ''],
   ['Session', '/copy', 'Copy the last answer', ''],
   ['Session', '/export', 'Save this session as Markdown', ''],
-  ['Session', '/compact', 'Shrink the conversation to save context', ''],
+  ['Session', '/compact', 'Turn the earlier part into short notes', ''],
+  ['Agent', '/check', 'Command that checks this project after edits', ''],
   ['Models', '/model', 'Switch model', 'ctrl+k'],
   ['Models', '/fallback', 'Add a backup model for limits', ''],
   ['Models', '/route', 'Reorder or remove models', ''],
   ['Models', '/helper', 'Model for helper agents', ''],
   ['Models', '/setup', 'Set up free model keys', ''],
   ['Models', '/key', 'Save one API key', ''],
+  ['Models', '/link', 'Use a membership: ChatGPT, Copilot, Google, Kimi', ''],
+  ['Models', '/unlink', 'Stop using a membership', ''],
   ['Models', '/providers', 'Every free provider and its status', ''],
   ['Agent', '/mode', 'Build, Auto or Plan', 'tab'],
   ['Agent', '/init', 'Write an AGENTS.md for this project', ''],
@@ -133,7 +138,7 @@ export async function tui({ cwd = process.cwd(), mode, model, initial, resume, s
     draw();
   }
 
-  const INLINE = { read_file: ['→', 'Read'], list_dir: ['→', 'List'], glob: ['✱', 'Glob'], grep: ['✱', 'Grep'], web_fetch: ['%', 'WebFetch'], task: ['◉', 'Task'], todo: ['⚙', 'Todos'] };
+  const INLINE = { read_file: ['→', 'Read'], list_dir: ['→', 'List'], glob: ['✱', 'Glob'], grep: ['✱', 'Grep'], outline: ['→', 'Outline'], check: ['✱', 'Check'], web_fetch: ['%', 'WebFetch'], task: ['◉', 'Task'], todo: ['⚙', 'Todos'] };
   const tools = new Map();
   function onTool(t) {
     S.cur_md = null;
@@ -167,7 +172,7 @@ export async function tui({ cwd = process.cwd(), mode, model, initial, resume, s
     } catch {}
   }
 
-  const TOOL_CALL = { read_file: 'Read', list_dir: 'List', glob: 'Glob', grep: 'Grep', web_fetch: 'WebFetch', task: 'Task', todo: 'Todos' };
+  const TOOL_CALL = { read_file: 'Read', list_dir: 'List', glob: 'Glob', grep: 'Grep', outline: 'Outline', check: 'Check', web_fetch: 'WebFetch', task: 'Task', todo: 'Todos' };
   const callHead = (t, w, kind, target, spinning) => {
     const inside = c.soft(cut(String(target || ''), Math.max(8, w - kind.length - 7)));
     const k = t.status === 'err' ? c.err(kind) : spinning ? c.text(kind) : c.soft(kind);
@@ -197,6 +202,7 @@ export async function tui({ cwd = process.cwd(), mode, model, initial, resume, s
       if (t.name === 'read_file') extra = `${lines.length} line${lines.length === 1 ? '' : 's'}`;
       else if (t.name === 'glob' || t.name === 'grep') extra = lines.length && !/^No (files|matches)/.test(lines[0]) ? `${lines.length} ${lines.length === 1 ? 'match' : 'matches'}` : 'no matches';
       else if (t.name === 'list_dir') extra = `${lines.length} item${lines.length === 1 ? '' : 's'}`;
+      else if (t.name === 'check') extra = 'passed';
       else if (t.name === 'web_fetch') extra = res.split('\n')[0] || '';
       else if (t.name === 'task') extra = (res.match(/^Helper \(([^)]*)\)/)?.[1] || '').replace(/^.*\//, '');
       out.push(resultLine(`${c.dim(extra || label + ' done')} ${c.faint('· ' + ms + 'ms')}`));
@@ -547,7 +553,7 @@ export async function tui({ cwd = process.cwd(), mode, model, initial, resume, s
     }));
     if (S.dialog?.title !== title) return;
     const items = [];
-    const tag = (p, m) => [/kimi|glm-5|deepseek-v4|minimax-m3/.test(m) ? '1M' : '', p.engine === 'claude' ? 'your plan' : p.engine ? 'free · no key' : p.local ? 'this PC' : 'free'].filter(Boolean).join(' · ');
+    const tag = (p, m) => [/kimi|glm-5|deepseek-v4|minimax-m3/.test(m) ? '1M' : '', p.engine === 'claude' || p.engine === 'member' || /^opencode-go\//.test(m) ? 'your plan' : p.engine ? 'free · no key' : p.local ? 'this PC' : 'free'].filter(Boolean).join(' · ');
     const route = S.agent.route;
     const best = BEST.filter(([pid]) => groups.find((g) => g.p.id === pid)?.ok);
     if (best.length) {
@@ -560,7 +566,7 @@ export async function tui({ cwd = process.cwd(), mode, model, initial, resume, s
     }
     for (const g of groups.filter((x) => x.ok)) {
       items.push({ header: true, label: g.p.name, note: g.p.free });
-      for (const m of sortByHealth(g.p.id, g.models).slice(0, 80)) items.push({ label: g.p.engine === 'claude' ? claudeName(m) : m, dimmed: !!healthWord({ provider: g.p.id, model: m }), right: healthWord({ provider: g.p.id, model: m }) || (healthOf({ provider: g.p.id, model: m }) ? '✓ answers' : tag(g.p, m)), group: g.p.name, value: { provider: g.p.id, model: m } });
+      for (const m of sortByHealth(g.p.id, g.models).slice(0, 80)) items.push({ label: g.p.engine === 'claude' ? claudeName(m) : g.p.engine === 'member' ? memberModel(g.p.id, m) : m, dimmed: !!healthWord({ provider: g.p.id, model: m }), right: healthWord({ provider: g.p.id, model: m }) || (healthOf({ provider: g.p.id, model: m }) ? '✓ answers' : tag(g.p, m)), group: g.p.name, value: { provider: g.p.id, model: m } });
     }
     const locked = groups.filter((x) => !x.ok && !x.p.local && !x.p.engine);
     if (locked.length) {
@@ -571,7 +577,7 @@ export async function tui({ cwd = process.cwd(), mode, model, initial, resume, s
       }
     }
     const offline = groups.filter((x) => !x.ok && (x.p.local || x.p.engine));
-    if (offline.length) { items.push({ header: true, label: 'Not running' }); offline.forEach((g) => items.push({ label: g.p.name, right: g.p.engine === 'claude' ? 'claude.com/claude-code' : g.p.engine ? 'npm i -g opencode-ai' : 'start it to use local models', dimmed: true, value: null, browseOnly: true })); }
+    if (offline.length) { items.push({ header: true, label: 'Not set up' }); offline.forEach((g) => items.push({ label: g.p.name, right: g.p.engine === 'member' ? `/link ${g.p.id}` : g.p.engine === 'claude' ? 'claude.com/claude-code' : g.p.engine ? 'npm i -g opencode-ai' : 'start it to use local models', dimmed: true, value: null, browseOnly: true })); }
     S.dialog.items = items;
     S.dialog.footer = '↑↓ move · enter choose · type to search';
     S.dialog.onPick = (it) => {
@@ -668,6 +674,23 @@ export async function tui({ cwd = process.cwd(), mode, model, initial, resume, s
   }
 
   // ---------- commands ----------
+  /** /link shows the memberships, /link chatgpt starts using one, /unlink chatgpt stops. */
+  async function linkCommand(arg, off) {
+    const list = memberList(), q = arg.trim().toLowerCase(), m = q && list.find((x) => x.id === q || x.name.toLowerCase().includes(q) || x.program.toLowerCase() === q);
+    if (!q) { for (const x of list) note(`${x.name}: ${x.linked ? `linked${x.plan ? `, ${x.plan} plan` : ''}` : !x.installed ? `install ${x.program} first: ${x.install || x.site}` : `run "${x.login}" in another terminal, then /link ${x.id}`}`, x.linked ? T.ok : T.dim, x.linked ? '✓' : '○'); return; }
+    if (!m) return note(`No membership called "${q}". Try ${list.map((x) => x.id).join(', ')}`, T.err, '✗');
+    if (off) { unlinkMember(m.id); return note(`Conduit no longer uses ${m.name}. You are still signed in to ${m.program}.`); }
+    note(`Asking ${m.program} who is signed in…`);
+    try { const r = await linkMember(m.id, { secretNames: keyNames() }); note(`${r.name} is linked${r.plan ? ` (${r.plan} plan)` : ''}. Pick it with /model`, T.ok, '✓'); } catch (e) { note(e.message, T.err, '✗'); }
+  }
+
+  /** /check shows it, /check npm test saves it, /check off removes it. */
+  function checkCommand(arg) {
+    const now = checkFor(cfg, cwd)?.command, found = suggestChecks(cwd);
+    if (!arg) return note(now ? `After edits, Conduit runs: ${now}. Use /check off to stop.` : `No check yet. After edits, Conduit can run a command and fix what fails. Try /check ${found[0] || 'npm test'}`);
+    try { cfg = update((x) => { setCheck(x, cwd, arg === 'off' ? '' : arg); }); S.agent.cfg = cfg; note(arg === 'off' ? 'Turned off for this project' : `Saved. Conduit runs "${arg}" after edits here`, T.ok, '✓'); } catch (e) { note(e.message, T.err, '✗'); }
+  }
+
   async function command(line) {
     const [cmd, ...rest] = line.trim().split(/\s+/);
     const arg = rest.join(' ');
@@ -687,13 +710,13 @@ export async function tui({ cwd = process.cwd(), mode, model, initial, resume, s
       case '/key': {
         const p = byId(arg);
         if (p && !p.keyless) { keyDialog(p, () => {}); break; }
-        openDialog({ title: 'Save an API key', items: PROVIDERS.filter((x) => !x.keyless && !x.local).map((x) => ({ label: `${ready(x, cfg) ? '✓' : '○'} ${x.name}`, right: cut(x.free, 44), value: x })), width: 84, footer: 'enter choose · esc close', onPick: (it) => keyDialog(it.value, () => {}) });
+        openDialog({ title: 'Save an API key', items: PROVIDERS.filter((x) => !x.keyless && !x.local && !x.engine).map((x) => ({ label: `${ready(x, cfg) ? '✓' : '○'} ${x.name}`, right: cut(x.free, 44), value: x })), width: 84, footer: 'enter choose · esc close', onPick: (it) => keyDialog(it.value, () => {}) });
         break;
       }
       case '/providers': {
         const rows = [];
         for (const p of PROVIDERS) {
-          const st = p.local || p.engine ? ((await localUp(p)) ? c.ok(p.engine ? 'installed' : 'running') : c.faint(p.engine ? 'not installed' : 'not running')) : ready(p, cfg) ? c.ok('key saved') : c.faint('no key');
+          const st = p.local || p.engine ? ((await localUp(p)) ? c.ok(p.engine === 'member' ? 'linked' : p.engine ? 'installed' : 'running') : c.faint(p.engine === 'member' ? 'not linked' : p.engine ? 'not installed' : 'not running')) : ready(p, cfg) ? c.ok('key saved') : c.faint('no key');
           rows.push(`${pad(c.text(p.name), 24)}${pad(st, 16)}${c.dim(p.free)}`);
         }
         block((w) => [c.bold(c.text('Providers')), ...rows.map((r) => cut(r, w)), c.faint('/setup adds keys · keys live in ' + home(configPath)), '']);
@@ -727,7 +750,7 @@ export async function tui({ cwd = process.cwd(), mode, model, initial, resume, s
         if (!u) { note('Nothing to undo in this session.'); break; }
         try {
           if (u.existed) fs.writeFileSync(u.file, u.before); else fs.rmSync(u.file, { force: true });
-          S.agent.messages.push({ role: 'user', content: `(I undid your last change to ${u.path}; it is back to how it was before.)` });
+          S.agent.messages.push({ role: 'user', auto: true, content: `(I undid your last change to ${u.path}; it is back to how it was before.)` });
           note(`Undid the last change to ${u.path}`, T.ok, '↶');
         } catch (e) { note(`Could not undo: ${e.message}`, T.err, '✗'); }
         break;
@@ -746,11 +769,15 @@ export async function tui({ cwd = process.cwd(), mode, model, initial, resume, s
         break;
       }
       case '/compact': {
-        const before = S.agent.messages.length;
-        if (before < 6) { note('The conversation is already short.'); break; }
-        submit('Summarise our conversation so far in under 200 words: the goal, what was done, files changed, and what is left. Reply with only the summary.', { compact: true });
+        if (S.busy) { note('Stop the answer first.'); break; }
+        note('Writing notes on the earlier messages…'); S.busy = true; S.t0 = Date.now(); draw();
+        S.agent.compact().then((r) => note(`Shortened ${r.before} messages to ${r.after}. The full chat is kept in /sessions`, T.ok, '✓'), (e) => note(e.message, T.err, '✗'))
+          .finally(() => { S.busy = false; draw(); if (S.queue.length) setTimeout(() => submit(S.queue.shift()), 0); });
         break;
       }
+      case '/link': await linkCommand(arg); break;
+      case '/unlink': await linkCommand(arg, true); break;
+      case '/check': checkCommand(arg.trim()); break;
       case '/init': submit('Look through this project and write an AGENTS.md at its root for coding agents: what the project is, how to install, build, run and test it, the code layout, and conventions to follow. Keep it short and factual. If AGENTS.md exists, improve it.'); break;
       case '/review': submit('Review the uncommitted changes in this project (run git diff and git status). List real bugs and risks first, with file and line, then smaller issues. Do not change any files.'); break;
       case '/status': {
@@ -811,31 +838,21 @@ export async function tui({ cwd = process.cwd(), mode, model, initial, resume, s
 
   function replay(messages) {
     for (const m of messages) {
+      if (m.auto) continue;
       if (m.role === 'user' && typeof m.content === 'string' && !m.content.startsWith('(I undid')) userBlock(plain(m.content));
       else if (m.role === 'assistant' && m.content?.trim()) { const blk = mdBlock(); blk.text = plain(m.content); S.lastAnswer = m.content; }
     }
   }
 
   // ---------- sending ----------
-  async function submit(text, { compact = false } = {}) {
+  async function submit(text) {
     if (S.busy) { S.queue.push(text); draw(); return; }
     scr.scroll = 0;
     if (S.handTo) return handOff(text);
     if (text.startsWith('!')) { userBlock(text); return runBang(text.slice(1)); }
-    if (!compact) userBlock(text); else note('Compacting the conversation…');
+    userBlock(text);
     S.busy = true; S.t0 = Date.now(); S.cur_md = null; S.turnTok = S.agent.usage.completion; S.chars = 0;
     draw();
-    if (compact) {
-      const keep = S.agent.messages.slice();
-      const done = () => {
-        S.agent.off('done', done);
-        const summary = S.lastAnswer;
-        S.agent.messages = [{ role: 'user', content: `Summary of our conversation so far:\n${summary}` }, { role: 'assistant', content: 'Understood. I have the summary and will continue from there.' }];
-        if (!summary) S.agent.messages = keep;
-        note(`Compacted ${keep.length} messages into a summary`, T.ok, '✓');
-      };
-      S.agent.on('done', done);
-    }
     S.agent.send(text).catch(onError);
   }
 

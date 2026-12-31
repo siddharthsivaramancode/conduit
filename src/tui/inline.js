@@ -9,6 +9,8 @@ import { checkModels, healthOf, healthWord, needsCheck, offered, sortByHealth } 
 import { PROVIDERS, keyNames, byId, ready, listModels, localUp, useCustom, verifyProvider, modelAllowed, keySource, pruneRoute } from '../providers.js';
 import { loadConfig, update, configPath, listSessions, loadSession, HOME } from '../config.js';
 import { detect } from '../crew.js';
+import { linkMember, memberList, memberModel, unlinkMember } from '../engines/members.js';
+import { checkFor, setCheck, suggestChecks } from '../check.js';
 import { APP, VERSION } from '../meta.js';
 import { TOOLS } from '../tools.js';
 import { c, T, fg, width, cut, pad, wrap, diffLines, hunks } from './text.js';
@@ -30,6 +32,8 @@ const COMMANDS = [
   ['/helper', 'model for helper agents'],
   ['/setup', 'set up free models and keys'],
   ['/key', 'save one API key'],
+  ['/link', 'use a membership: ChatGPT, Copilot, Google, Kimi'],
+  ['/unlink', 'stop using a membership'],
   ['/providers', 'every free provider and its status'],
   ['/mode', 'switch between Build, Auto and Plan'],
   ['/new', 'start a new session'],
@@ -39,7 +43,8 @@ const COMMANDS = [
   ['/diff', 'files changed in this session'],
   ['/copy', 'copy the last answer'],
   ['/export', 'save this session as Markdown'],
-  ['/compact', 'shrink the conversation to save context'],
+  ['/compact', 'turn the earlier part into short notes'],
+  ['/check', 'command that checks this project after edits'],
   ['/init', 'write an AGENTS.md for this project'],
   ['/review', 'review uncommitted changes'],
   ['/status', 'version, folder, models and keys'],
@@ -59,7 +64,7 @@ const ctxOf = (a) => a.context || (a.messages.length ? Math.round(JSON.stringify
 
 const INLINE = {
   read_file: ['→', 'Read'], list_dir: ['→', 'List'], glob: ['✱', 'Glob'], grep: ['✱', 'Grep'],
-  web_fetch: ['%', 'WebFetch'], task: ['◉', 'Task'], todo: ['⚙', 'Todos'],
+  outline: ['→', 'Outline'], check: ['✱', 'Check'], web_fetch: ['%', 'WebFetch'], task: ['◉', 'Task'], todo: ['⚙', 'Todos'],
 };
 
 export async function inline({ cwd = process.cwd(), mode, model, initial, resume, cfg: providedCfg, route: providedRoute, stdin = process.stdin, stdout = process.stdout, input = stdin, output = stdout } = {}) {
@@ -224,6 +229,7 @@ export async function inline({ cwd = process.cwd(), mode, model, initial, resume
       if (t.name === 'read_file') extra = `${lines.length} lines`;
       else if (t.name === 'glob' || t.name === 'grep') extra = lines.length && !/^No (files|matches)/.test(lines[0]) ? `${lines.length} ${lines.length === 1 ? 'match' : 'matches'}` : 'no matches';
       else if (t.name === 'list_dir') extra = `${lines.length} items`;
+      else if (t.name === 'check') extra = 'passed';
       else if (t.name === 'web_fetch') extra = res.split('\n')[0] || '';
       else if (t.name === 'task') extra = (res.match(/^Helper \(([^)]*)\)/)?.[1] || '').replace(/^.*\//, '');
       out(`${pre}${c.dim('⎿')}  ${c.dim(extra || label + ' done')} ${c.faint('· ' + ms + 'ms')}`);
@@ -341,6 +347,7 @@ export async function inline({ cwd = process.cwd(), mode, model, initial, resume
 
   function replay(messages) {
     for (const m of messages) {
+      if (m.auto) continue;
       if (m.role === 'user' && typeof m.content === 'string' && !m.content.startsWith('(I undid')) {
         userBlock(plain(m.content));
       } else if (m.role === 'assistant' && m.content?.trim()) {
@@ -426,6 +433,23 @@ export async function inline({ cwd = process.cwd(), mode, model, initial, resume
     const res = await verifyProvider(p, cfg, { timeout: 12_000 });
     if (!res.ok) { cfg = update((x) => { delete x.keys?.[p.id]; }); agent.cfg = cfg; }
     note(`${p.name}: ${res.note}`, res.ok ? T.ok : T.err, res.ok ? '✓' : '✗');
+  }
+
+  /** /link shows the memberships, /link chatgpt starts using one, /unlink chatgpt stops. */
+  async function linkCommand(arg, off) {
+    const list = memberList(), q = arg.trim().toLowerCase(), m = q && list.find((x) => x.id === q || x.name.toLowerCase().includes(q) || x.program.toLowerCase() === q);
+    if (!q) { for (const x of list) note(`${x.name}: ${x.linked ? `linked${x.plan ? `, ${x.plan} plan` : ''}` : !x.installed ? `install ${x.program} first: ${x.install || x.site}` : `run "${x.login}" in another terminal, then /link ${x.id}`}`, x.linked ? T.ok : T.dim, x.linked ? '✓' : '○'); return; }
+    if (!m) return note(`No membership called "${q}". Try ${list.map((x) => x.id).join(', ')}`, T.err, '✗');
+    if (off) { unlinkMember(m.id); return note(`Conduit no longer uses ${m.name}. You are still signed in to ${m.program}.`); }
+    note(`Asking ${m.program} who is signed in…`);
+    try { const r = await linkMember(m.id, { secretNames: keyNames() }); note(`${r.name} is linked${r.plan ? ` (${r.plan} plan)` : ''}. Pick it with /model`, T.ok, '✓'); } catch (e) { note(e.message, T.err, '✗'); }
+  }
+
+  /** /check shows it, /check npm test saves it, /check off removes it. */
+  function checkCommand(arg) {
+    const now = checkFor(cfg, cwd)?.command, found = suggestChecks(cwd);
+    if (!arg) return note(now ? `After edits, Conduit runs: ${now}. Use /check off to stop.` : `No check yet. After edits, Conduit can run a command and fix what fails. Try /check ${found[0] || 'npm test'}`);
+    try { cfg = update((x) => { setCheck(x, cwd, arg === 'off' ? '' : arg); }); agent.cfg = cfg; note(arg === 'off' ? 'Turned off for this project' : `Saved. Conduit runs "${arg}" after edits here`, T.ok, '✓'); } catch (e) { note(e.message, T.err, '✗'); }
   }
 
   async function command(line) {
@@ -525,7 +549,7 @@ export async function inline({ cwd = process.cwd(), mode, model, initial, resume
       case '/providers': {
         out(`  ${c.bold(c.text('Providers'))}`);
         for (const p of PROVIDERS) {
-          const st = p.local || p.engine ? ((await localUp(p)) ? c.ok(p.engine ? 'installed' : 'running') : c.faint(p.engine ? 'not installed' : 'not running')) : ready(p, cfg) ? c.ok('key saved') : c.faint('no key');
+          const st = p.local || p.engine ? ((await localUp(p)) ? c.ok(p.engine === 'member' ? 'linked' : p.engine ? 'installed' : 'running') : c.faint(p.engine === 'member' ? 'not linked' : p.engine ? 'not installed' : 'not running')) : ready(p, cfg) ? c.ok('key saved') : c.faint('no key');
           const src = keySource(p, cfg);
           out(`  ${pad(c.text(p.name), 26)}${pad(st, 16)}${c.faint(src ? `(${src === 'env' ? 'env' : 'config'}) ` : '')}${c.dim(cut(p.free, 44))}`);
         }
@@ -582,7 +606,7 @@ export async function inline({ cwd = process.cwd(), mode, model, initial, resume
         if (!u) { note('Nothing to undo in this session.'); break; }
         try {
           if (u.existed) fs.writeFileSync(u.file, u.before); else fs.rmSync(u.file, { force: true });
-          agent.messages.push({ role: 'user', content: `(I undid your last change to ${u.path}; it is back to how it was before.)` });
+          agent.messages.push({ role: 'user', auto: true, content: `(I undid your last change to ${u.path}; it is back to how it was before.)` });
           note(`Undid the last change to ${u.path}`, T.ok, '↶');
         } catch (e) { note(`Could not undo: ${e.message}`, T.err, '✗'); }
         break;
@@ -602,28 +626,14 @@ export async function inline({ cwd = process.cwd(), mode, model, initial, resume
         break;
       }
       case '/compact': {
-        if (agent.messages.length < 6) { note('The conversation is already short.'); break; }
-        const nativeRoute = agent.route.filter((r) => { const p = byId(r.provider); return p && !p.engine && ready(p, agent.cfg); });
-        if (!nativeRoute.length) { note('Compacting needs a direct model on the route.', T.warn, '△'); break; }
-        out(`  ${c.dim('Compacting the conversation…')}`);
-        try {
-          const { routed } = await import('../llm.js');
-          const prior = agent.messages.filter((m) => m.role === 'user' || (m.role === 'assistant' && m.content))
-            .map((m) => ({ role: m.role, content: String(m.content).slice(0, 8000) }));
-          const res = await routed({
-            route: nativeRoute, cfg: agent.cfg,
-            messages: [{ role: 'system', content: 'Summarise our coding conversation in under 200 words: the goal, what was done, files changed, and what is left. Reply with only the summary.' }, ...prior],
-          });
-          if (!res.text?.trim()) { note('Nothing to compact.', T.warn, '△'); break; }
-          agent.messages = [
-            { role: 'user', content: `Summary of our conversation so far:\n${res.text.trim()}` },
-            { role: 'assistant', content: 'Understood. I have the summary and will continue from there.' },
-          ];
-          agent.save();
-          note('Compacted the conversation into a summary', T.ok, '✓');
-        } catch (e) { note(`Could not compact: ${e.message}`, T.err, '✗'); }
+        out(`  ${c.dim('Writing notes on the earlier messages…')}`);
+        S.busy = true;
+        try { const r = await agent.compact(); note(`Shortened ${r.before} messages to ${r.after}. The full chat is kept in /sessions`, T.ok, '✓'); } catch (e) { note(e.message, T.err, '✗'); } finally { S.busy = false; }
         break;
       }
+      case '/link': await linkCommand(arg); break;
+      case '/unlink': await linkCommand(arg, true); break;
+      case '/check': checkCommand(arg.trim()); break;
       case '/init': submit('Look through this project and write an AGENTS.md at its root for coding agents: what the project is, how to install, build, run and test it, the code layout, and conventions to follow. Keep it short and factual. If AGENTS.md exists, improve it.'); break;
       case '/review': submit('Review the uncommitted changes in this project (run git diff and git status). List real bugs and risks first, with file and line, then smaller issues. Do not change any files.'); break;
       case '/status': {

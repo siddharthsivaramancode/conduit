@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { isSecret } from './safe.js';
+import { canOutline, nameIn, outlineText } from './outline.js';
 
 export const SKIP = new Set(['node_modules', '.git', 'dist', 'build', '.next', '.venv', 'venv', '__pycache__', '.cache', 'target']);
 export const isBinary = (buf) => buf.subarray(0, 8000).includes(0);
@@ -62,6 +63,30 @@ export function projectMap(root, list = null, max = 420) {
   return { files, links, more: all.length - files.length };
 }
 
+const OUTLINE_MAX = 6000;
+/** One file: its definitions with line numbers. A folder: each file with the names it defines. */
+function outline(root) {
+  const read = (f) => { if (fs.statSync(f).size > 2_000_000) return null; const b = fs.readFileSync(f); return isBinary(b) ? null : b.toString('utf8'); };
+  const fit = (lines, more) => { let size = 0, n = 0; while (n < lines.length && size + lines[n].length + 1 <= OUTLINE_MAX - 120) size += lines[n++].length + 1; return lines.slice(0, n).join('\n') + (n < lines.length ? `\n(${more(lines.length - n)})` : ''); };
+  if (fs.statSync(root).isFile()) {
+    if (isSecret(root)) return 'This file may hold secrets, so it is not outlined.';
+    if (!canOutline(root)) return 'Outlines are not available for this kind of file. Use read_file or grep.';
+    const text = read(root); if (text === null) return 'This file is too big or not text.';
+    const found = outlineText(root, text);
+    return found.length ? fit(found.map(([n, l]) => `${n}: ${l}`), (n) => `${n} more; use grep to find them`) : 'Nothing is defined here that an outline can show. Use read_file.';
+  }
+  const out = [];
+  for (const f of walk(root, root, 0, true)) {
+    const full = path.join(root, f); if (!canOutline(f) || /\.min\./.test(f) || isSecret(full)) continue;
+    let text; try { text = read(full); } catch { continue; }
+    if (text === null) continue;
+    const names = [...new Set(outlineText(f, text).filter(([, l]) => !/^\s/.test(l)).map(([, l]) => (/\.mdx?$/i.test(f) ? l.replace(/^#+\s*/, '').slice(0, 40) : nameIn(l))).filter(Boolean))];
+    if (names.length) out.push(`${f}: ${names.slice(0, 12).join(', ')}${names.length > 12 ? `, ${names.length - 12} more` : ''}`);
+    if (out.length >= 400) break;
+  }
+  return out.length ? fit(out, (n) => `${n} more files; outline a smaller folder`) : 'No files here that an outline can show.';
+}
+
 export function searchFiles({ kind, root, pattern, glob, ignoreCase, list }) {
   const match = (g) => globToRegex(g.includes('/') ? g : '**/' + g);
   if (kind === 'glob') {
@@ -71,6 +96,7 @@ export function searchFiles({ kind, root, pattern, glob, ignoreCase, list }) {
   }
   if (kind === 'list') { const all = []; for (const f of walk(root)) { all.push(f); if (all.length >= 8000) break; } return all; }
   if (kind === 'map') return projectMap(root, list);
+  if (kind === 'outline') return outline(root);
   const re = new RegExp(pattern, ignoreCase ? 'i' : '');
   const only = glob ? match(glob) : null;
   const one = fs.statSync(root).isFile();

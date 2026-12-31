@@ -188,6 +188,15 @@ export const TOOLS = {
     run: (a, ctx) => search({ kind: 'grep', root: ctx.resolve(a.path || '.'), pattern: a.pattern, glob: a.glob, ignoreCase: a.ignore_case }, { signal: ctx.signal }),
   },
 
+  outline: {
+    kind: 'read',
+    description: 'Quick overview without reading everything. For a file: its functions, classes and headings with line numbers. For a folder: every file with the names it defines. Use it first, then read_file with offset and limit for the part you need.',
+    params: { path: { type: 'string', description: 'file or folder, defaults to the project folder' } },
+    required: [],
+    target: (a) => a.path || '.',
+    run: (a, ctx) => search({ kind: 'outline', root: ctx.resolve(a.path || '.') }, { signal: ctx.signal }),
+  },
+
   shell: {
     kind: 'run',
     description: `Run a command in ${SHELL.name}, in the project folder. Use it for tests, builds, git and installs. Avoid commands that wait for input. Start servers in the background with &.`,

@@ -34,4 +34,5 @@ Your messages, and any file, search result or command output the model looks at,
 - **Other agents you start from Conduit** follow their own rules, not these.
 - Programs already running as your user can read your saved keys.
 - **The shared board is sent to agents.** Recent notes go with every team job, to that agent's provider. A misled agent could write a misleading note; notes are marked as information, which helps but is no guarantee.
+- **Linked memberships run the company's own program**, which decides when to ask. Conduit shows every request it gets and only ever allows it once, but a program's own rules can let a step through, and reading a file usually needs no permission. Conduit never reads or stores the sign-in. [More about it](docs/memberships.md).
 - **Other agents, such as OpenCode or Gemini CLI, follow their own rules** when you give them a team job, and may run commands.

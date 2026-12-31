@@ -113,6 +113,7 @@
 
     // ---------- layout ----------
     function applyLayout() {
+      if (!app.isConnected) return; // opened without its private link, so there is only a message
       let view = lay.view;
       if (view === 'split' && innerWidth <= 760) view = 'chat'; // no room for both
       app.dataset.view = view;

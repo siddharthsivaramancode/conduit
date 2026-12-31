@@ -33,7 +33,7 @@
   const TOOL = {
     read_file: ['Read', 'read'], write_file: ['Write', 'write'], edit_file: ['Edit', 'edit'], list_dir: ['List', 'list'],
     glob: ['Find files', 'search'], grep: ['Search', 'search'], shell: ['Run', 'run'], web_fetch: ['Fetch', 'net'], web_search: ['Web search', 'net'],
-    task: ['Helper', 'task'], todo: ['Plan', 'list'], todowrite: ['Plan', 'list'],
+    outline: ['Outline', 'list'], check: ['Check', 'test'], task: ['Helper', 'task'], todo: ['Plan', 'list'], todowrite: ['Plan', 'list'],
   };
   const MODES = {
     ask: ['Ask', 'Asks before it edits files or runs commands'],
@@ -66,9 +66,12 @@
   // ---------- names ----------
   /** What Claude Code says about one of its models: name, note, effort levels. */
   const claudeInfo = (m) => S.catalog?.find((g) => g.id === 'claude')?.info?.[m];
+  /** The same for any model that comes with a membership. */
+  const infoOf = (provider, m) => S.catalog?.find((g) => g.id === provider)?.info?.[m];
+  const planModel = (m) => S.catalog?.find((g) => g.engine === 'member' && g.info?.[m])?.info[m].name || S.st?.providers.find((p) => p.engine === 'member' && p.id === m)?.name;
   const EFFORT = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
   const plainRoute = (route) => route.map(({ provider, model, effort }) => ({ provider, model, ...(effort ? { effort } : {}) }));
-  const shortModel = (m) => m === 'default' ? 'Claude Code' : /^(opus|sonnet|haiku|fable)$/.test(m) || claudeInfo(m) ? claudeInfo(m)?.name || m[0].toUpperCase() + m.slice(1) : String(m || '').split('/').pop().replace(/:free$/, '').replace(/-free$/, '');
+  const shortModel = (m) => m === 'default' ? 'Claude Code' : /^(opus|sonnet|haiku|fable)$/.test(m) || claudeInfo(m) ? claudeInfo(m)?.name || m[0].toUpperCase() + m.slice(1) : planModel(m) || String(m || '').split('/').pop().replace(/:free$/, '').replace(/-free$/, '');
   const provName = (id) => S.st?.providers.find((p) => p.id === id)?.name || id;
   const wireOf = (id) => S.st?.providers.find((p) => p.id === id)?.wire || '#eeeeee';
   /** What Conduit found out about a model: { state: ok, slow, down or gone, ms }. */
@@ -210,13 +213,15 @@
     if (!t.ok) rec.el.classList.add('fail');
     if (t.diff) {
       const s = window.linediff.stats(window.linediff.diff(t.diff.old, t.diff.new));
-      meta.innerHTML = `<span class="plus">+${s.add}</span><span class="minus">−${s.del}</span>`;
+      const bad = String(t.result || '').match(/^Syntax error in this file now, line (\d+): (.+)\. Fix it/m);
+      meta.innerHTML = `${bad ? `<span class="broke" title="${esc(bad[2])}">Broken at line ${bad[1]}</span>` : ''}<span class="plus">+${s.add}</span><span class="minus">−${s.del}</span>`;
     } else if (!t.ok) meta.textContent = /Plan mode|said no|not allowed|denied/i.test(t.result) ? 'Blocked' : 'Failed';
     else meta.textContent = summary(t);
     if (!$('.detail', rec.el).hidden) fillDetail(rec);
   }
   function summary(t) {
     const r = String(t.result || '');
+    if (t.name === 'check') return 'Passed';
     if (t.name === 'read_file') { const n = r.split('\n').length; return `${n} line${n === 1 ? '' : 's'}`; }
     if (t.name === 'grep' || t.name === 'glob' || t.name === 'list_dir') { const n = r.trim() ? r.trim().split('\n').length : 0; return `${n} result${n === 1 ? '' : 's'}`; }
     if (t.name === 'shell') { const m = r.match(/exit(?: code)?:? ?(\d+)/i); return m ? `exit ${m[1]}` : 'Done'; }
@@ -252,7 +257,7 @@
       title = `${p.tool === 'edit_file' ? 'Edit' : p.old !== undefined ? 'Replace' : 'Write'} <code>${esc(p.target)}</code>?`;
       const r = window.linediff.html(p.tool === 'edit_file' ? a.old_string : p.old || '', p.tool === 'edit_file' ? a.new_string : a.content);
       preview = `<div class="diffbox"><div class="dh">${ICON.file}<span>${esc(p.target)}</span><span class="plus">+${r.add}</span><span class="minus">−${r.del}</span></div>${r.html}</div>`;
-    } else if (p.kind === 'run') { title = 'Run this command?'; preview = `<pre>${esc(a.command || p.target)}</pre>`; }
+    } else if (p.kind === 'run') { title = p.tool === 'check' ? 'Check the changes with this command?' : 'Run this command?'; preview = `<pre>${esc(a.command || p.target)}</pre>`; }
     else if (p.kind === 'net') { title = 'Fetch this page?'; preview = `<pre>${esc(p.target)}</pre>`; }
     else { title = `Allow ${esc(p.tool)}?`; preview = `<pre>${esc(p.target)}</pre>`; }
     card.innerHTML = `<div class="ph">${ICON.shield}<span>${title}</span>${p.note ? `<span class="pnote">${esc(p.note)}</span>` : ''}</div><div class="pv">${preview}</div>
@@ -330,7 +335,7 @@
     setWorking(v, false);
     if (d?.usage) v.usage = { prompt: d.usage.prompt || 0, completion: d.usage.completion || 0 };
     const parts = [];
-    if (d?.via) parts.push(esc(shortModel(d.via.model)) + (d.via.provider === 'claude' && d.via.model === 'default' ? '' : ` <span>· ${esc(provName(d.via.provider))}</span>`));
+    if (d?.via) parts.push(esc(shortModel(d.via.model)) + ((d.via.provider === 'claude' && d.via.model === 'default') || d.via.provider === d.via.model ? '' : ` <span>· ${esc(provName(d.via.provider))}</span>`));
     const tok = (d?.usage?.prompt || 0) + (d?.usage?.completion || 0);
     if (tok) parts.push(`${fmtTokens(tok)} tokens`);
     if (!d?.history) parts.push(`${Math.max(1, Math.round((Date.now() - t.started) / 1000))}s`);
@@ -340,6 +345,10 @@
       const b = h('button', 'copy-ans', 'Copy'); b.type = 'button';
       b.onclick = () => { navigator.clipboard.writeText(t.text.trim()); b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy'; }, 1200); };
       foot.append(b);
+    }
+    if (!d?.history && v.context > 60_000) {
+      const b = h('button', 'copy-ans', 'Shorten chat'); b.type = 'button'; b.title = 'This chat is getting long. Turn the earlier part into notes, so it fits small models and uses less of your limits';
+      b.onclick = () => compactChat(v); foot.append(b);
     }
     t.root.after(foot);
     if (d?.changed?.length) foot.after(changedRow(v, d));
@@ -356,8 +365,24 @@
     const root = foot.previousElementSibling;
     if (!last || last !== root || !root.classList.contains('assistant')) return;
     const b = h('button', 'regen-ans', 'Regenerate'); b.type = 'button';
+    b.title = 'Undo what this answer changed and run your message again';
     b.onclick = () => regenerate(v);
-    foot.append(b);
+    const o = h('button', 'regen-ans', 'Try another model'); o.type = 'button';
+    o.title = 'Undo what this answer changed and give the same message to a different model';
+    o.onclick = (e) => otherModel(v, e);
+    foot.append(b, o);
+  }
+  /** Models worth a second opinion: the rest of the route first, then one from every other provider that is ready. */
+  async function otherModel(v, e) {
+    const at = { preventDefault() {}, clientX: e.clientX, clientY: e.clientY, currentTarget: e.currentTarget };
+    try { await loadCatalog(); } catch (x) { return toast(x.message); }
+    if (v.busy) return;
+    const used = v.via || v.route[0], list = [], add = (r) => { const k = routeKey(r); if (used && k === routeKey(used)) return; if (!list.some((x) => routeKey(x) === k)) list.push(r); };
+    const groups = (S.catalog || []).filter((g) => g.ready), okay = (g, m) => !g.community?.includes(m) && !BAD[g.health?.[m]?.state];
+    for (const r of v.route) { const g = groups.find((x) => x.id === r.provider); if (g && okay(g, r.model)) add({ provider: r.provider, model: r.model }); }
+    for (const g of groups) { const m = g.models.find((x) => okay(g, x) && !(used?.provider === g.id && used.model === x)); if (m && !list.some((x) => x.provider === g.id)) add({ provider: g.id, model: m }); }
+    if (!list.length) return toast('No other model is ready. Add a key or link a membership in Settings');
+    ide.menu(at, [{ title: 'Same message, only this once' }, ...list.slice(0, 9).map((r) => ({ label: shortModel(r.model), note: provName(r.provider), run: () => regenerate(v, undefined, undefined, r) }))]);
   }
 
   function userBubble(v, text) {
@@ -393,12 +418,18 @@
   }
 
   /** Run the last answer again, or edit the last user message and run that. */
-  async function regenerate(v, text, ub) {
-    if (!v || v.busy) return;
+  async function regenerate(v, text, ub, first) {
+    if (!v || v.busy || v.asking) return;
     ub = ub || [...v.el.querySelectorAll('.msg.user')].pop();
     if (!ub) return;
     const next = text === undefined ? (ub._text || '') : String(text).trim();
     if (!next) return;
+    let plan; v.asking = true;
+    try { plan = await api('/api/chat/regenerate', { id: v.id, check: true }); } catch (e) { return toast(e.message); } finally { v.asking = false; }
+    if (v.busy) return;
+    if (plan.touched.length && !(await ide.ask({ title: 'Run it again?', text: `${plan.touched.join(', ')} changed again after this answer, so ${plan.touched.length === 1 ? 'it stays as it is' : 'those files stay as they are'} now. Everything else the answer changed is put back.`, buttons: [{ label: 'Cancel', value: false }, { label: 'Run again', value: true, kind: 'primary' }] }))) return;
+    if (plan.lost) toast('File changes from before Conduit was last opened stay as they are');
+    else if (plan.ran) toast('Files are put back. What its commands did is not undone');
     let n = ub.nextElementSibling;
     while (n) { const after = n.nextElementSibling; if (!n.classList.contains('crew-out')) n.remove(); n = after; }
     if (text !== undefined) { ub._text = next; const b = $('.bubble', ub); if (b) b.textContent = next; }
@@ -407,20 +438,43 @@
     v.busy = true;
     newTurn(v); setWorking(v, true);
     refreshChrome(); renderChats(); stick(true);
-    try { await api('/api/chat/regenerate', { id: v.id, text }); }
+    try { await api('/api/chat/regenerate', { id: v.id, text, first }); ide.refresh(); }
     catch (e) { v.busy = false; setWorking(v, false); errorCard(v, e.message); finishTurn(v, {}); refreshChrome(); renderChats(); }
   }
 
+  /** Turn everything before the last exchange into short notes, so a long chat fits small models again. */
+  async function compactChat(v) {
+    if (!v || v.busy) return toast(v ? 'Wait for the answer to finish' : 'Open a chat first');
+    v.busy = true; const t = newTurn(v); setWorking(v, true); working(v, 'Writing notes on the earlier messages');
+    refreshChrome(); renderChats(); if (v.id === S.current) stick(true);
+    let done = null, why = '';
+    try { done = await api('/api/chat/compact', { id: v.id }); } catch (e) { why = e.message; }
+    v.busy = false; setWorking(v, false); t.root.remove(); if (v.turn === t) v.turn = null;
+    if (done) { v.context = 0; v.loaded = false; if (S.current === v.id) await selectChat(v.id); toast('Chat shortened. The full version is kept in your chats'); } else toast(why);
+    refreshChrome(); renderChats(); renderQueue(); next(v);
+  }
+
   /** Rebuild a chat from its saved messages. */
-  function renderHistory(v, messages) {
+  function renderHistory(v, messages, turns = []) {
     v.el.replaceChildren(); v.tools.clear(); v.turn = null;
     const results = new Map();
     for (const m of messages) if (m.role === 'tool') results.set(m.tool_call_id, String(m.content ?? ''));
-    let lastVia = null;
-    const close = () => { if (v.turn) finishTurn(v, { via: lastVia, history: true }); lastVia = null; };
+    let lastVia = null, asked = null;
+    const end = () => finishTurn(v, { via: lastVia, history: true, ...turns.find((t) => asked && t.turn === asked) });
+    const close = () => { if (v.turn) end(); lastVia = null; };
     for (const m of messages) {
-      if (m.auto) { if (/^\(I undid/.test(m.content)) { close(); v.el.append(h('div', 'changed', '<span>You undid file changes here</span>')); } continue; }
-      if (m.role === 'user') { close(); userBubble(v, String(m.content ?? '')); continue; }
+      if (m.auto || /^\(I undid/.test(m.content)) {
+        if (/^\(I undid/.test(m.content)) { close(); v.el.append(h('div', 'changed', '<span>You undid file changes here</span>')); }
+        else if (m.summary) {
+          const d = h('details', 'think kept'); d.innerHTML = `<summary>${ICON.chev}<span>Earlier messages, as notes</span></summary><div class="tbody"></div>`;
+          $('.tbody', d).textContent = m.content.replace(/^\([^\n]*\)\n/, ''); v.el.append(d);
+        } else if (m.check && v.turn) {
+          const id = `check-${v.tools.size}`, body = m.content.match(/<check-output>\n([\s\S]*)\n<\/check-output>/)?.[1];
+          addTool(v, { id, name: 'check', target: m.check.command }); toolDone(v, { id, name: 'check', target: m.check.command, ok: m.check.ok, result: body || 'It passed.' });
+        }
+        continue;
+      }
+      if (m.role === 'user') { close(); asked = m.turn; userBubble(v, String(m.content ?? '')); continue; }
       if (m.role !== 'assistant') continue;
       if (!v.turn) newTurn(v);
       if (m.via) lastVia = m.via;
@@ -442,7 +496,7 @@
     if (v.turn) {
       if (v.turn.cur?.type === 'text') finishText(v.turn.cur);
       v.turn.started = Date.now();
-      if (!v.busy) finishTurn(v, { via: lastVia, history: true });
+      if (!v.busy) end();
     }
     // Rendered history uses the static (non-streaming) Markdown.
     v.el.querySelectorAll('.answer.streaming').forEach((e) => e.classList.remove('streaming'));
@@ -494,10 +548,9 @@
       if (c && !c.open) await api('/api/chat/open', { id });
       const hst = await api('/api/chat/history', { id });
       Object.assign(v, { route: hst.route, mode: hst.mode, busy: hst.busy, title: hst.title || 'New chat', loaded: true, usage: hst.usage || { prompt: 0, completion: 0 } });
-      renderHistory(v, hst.messages);
+      renderHistory(v, hst.messages, hst.turns);
       if (v.busy) { if (!v.turn) newTurn(v); setWorking(v, true); }
       for (const p of hst.asks || []) permission(v, p);
-      const last = hst.turns?.at(-1), end = v.el.lastElementChild; if (last && !v.busy && end?.classList.contains('turn-foot')) end.after(changedRow(v, last));
     }
     renderQueue();
     refreshChrome(); renderChats();
@@ -668,6 +721,7 @@
     const input = $('#input');
     const text = input.value.trim();
     if (!text) return;
+    if (/^\/compact$/i.test(text)) { input.value = ''; autosize(); return compactChat(S.current && S.views.get(S.current)); }
     const cmd = text.match(/^\/(model|effort)(?:\s+(.+))?$/i);
     if (cmd) { // one at a time, in the order typed
       input.value = ''; autosize(); if (!S.catalog) toast('Finding models…');
@@ -874,19 +928,19 @@
   }
   function effortByName(name) {
     const q = name.trim().toLowerCase(), k = Object.keys(EFFORT).find((e) => e === q || EFFORT[e].toLowerCase() === q), first = routeOf()[0];
-    if (first?.provider !== 'claude') return toast('Effort works with Claude models. Pick one first');
+    if (!infoOf(first?.provider, first?.model)?.efforts?.length) return toast('This model has no effort setting');
     if (!k && !/^(usual|default|auto)$/.test(q)) return openModelPicker();
     return setEffort(k || '');
   }
   /** Put a model first on the route. The one it replaces goes, the fallbacks stay. */
   async function pickModel({ provider, model }) {
     const now = routeOf(), same = (r) => r.provider === provider && r.model === model, rest = now.filter((r) => !same(r));
-    const effort = provider === 'claude' && now[0]?.provider === 'claude' && claudeInfo(model)?.efforts.includes(now[0].effort) ? now[0].effort : now.find(same)?.effort;
+    const effort = now[0]?.provider === provider && infoOf(provider, model)?.efforts?.includes(now[0].effort) ? now[0].effort : now.find(same)?.effort;
     return setRoute([{ provider, model, ...(effort ? { effort } : {}) }, ...rest.slice(rest.length && now[0] && !same(now[0]) ? 1 : 0)]);
   }
   async function setEffort(effort) {
-    const [first, ...rest] = routeOf(); if (first?.provider !== 'claude') return;
-    if (effort && !((await loadCatalog().catch(() => null)) && claudeInfo(first.model)?.efforts.includes(effort))) return toast(`${shortModel(first.model)} has no ${EFFORT[effort].toLowerCase()} effort`);
+    const [first, ...rest] = routeOf(); if (!first) return;
+    if (effort && !((await loadCatalog().catch(() => null)) && infoOf(first.provider, first.model)?.efforts?.includes(effort))) return toast(`${shortModel(first.model)} has no ${EFFORT[effort].toLowerCase()} effort`);
     return setRoute([{ provider: first.provider, model: first.model, ...(effort ? { effort } : {}) }, ...rest]);
   }
   async function openModelPicker() {
@@ -913,7 +967,7 @@
     S.checking = false; paint(); refreshChrome(); if (!S.current) showHello();
   }
 
-  const ORDER = ['claude', 'opencode', 'nvidia', 'openrouter', 'gemini', 'groq', 'kilo', 'cloudflare', 'zai', 'pollinations', 'ollama', 'lmstudio'];
+  const ORDER = ['claude', 'chatgpt', 'copilot', 'antigravity', 'kimi', 'opencode', 'nvidia', 'openrouter', 'gemini', 'groq', 'kilo', 'cloudflare', 'zai', 'pollinations', 'ollama', 'lmstudio'];
   function favList() { try { return new Set(JSON.parse(localStorage.getItem('conduit.favs') || '[]')); } catch { return new Set(); } }
   function toggleFav(key) {
     const f = favList();
@@ -934,7 +988,7 @@
           <span class="rc"><button class="icon-btn" type="button" data-up="${i}" title="Move up" ${i ? '' : 'disabled'}>${ICON.up}</button><button class="icon-btn" type="button" data-down="${i}" title="Move down" ${i < route.length - 1 ? '' : 'disabled'}>${ICON.down}</button><button class="icon-btn" type="button" data-rm="${i}" title="Remove">${ICON.x}</button></span></div>`);
       });
       out.push('</div>', route.length < 5 ? '' : `<button class="mp-more" type="button" data-unfold="route">${all ? 'Show fewer' : `${route.length - 3} more fallbacks`}</button>`);
-      const lv = route[0].provider === 'claude' ? claudeInfo(route[0].model)?.efforts || [] : [];
+      const lv = infoOf(route[0].provider, route[0].model)?.efforts || [];
       if (lv.length) out.push(`<div class="effort" role="group" aria-label="Effort"><span>Effort</span>${['', ...lv].map((e) => `<button type="button" data-effort="${e}" aria-pressed="${(route[0].effort || '') === e}">${e ? EFFORT[e] : 'Usual'}</button>`).join('')}</div>`);
     }
     const favs = favList();
@@ -970,20 +1024,21 @@
       for (const m of models) if (g.community?.includes(m)) strangers.push({ g, m });
       const own = models.filter((m) => !g.community?.includes(m)), good = own.filter((m) => !BAD[g.health?.[m]?.state]), broke = own.filter((m) => BAD[g.health?.[m]?.state]);
       if (!own.length) continue;
-      const say = g.probe && S.checking ? 'Trying each one, up to a minute' : g.id === 'claude' ? 'uses your Claude plan' : g.local ? 'on this computer' : '';
+      const say = g.probe && S.checking ? 'Trying each one, up to a minute' : g.id === 'claude' ? 'uses your Claude plan' : g.engine === 'member' ? `uses your ${esc(g.name)} plan` : g.local ? 'on this computer' : '';
       out.push(`<div class="mp-sec"><span class="name">${esc(g.name)}</span>${g.probe && S.checking ? '<span class="spin"></span>' : ''}<span>${say}</span><span class="grow"></span>${g.probe && !S.checking ? '<button class="mini" type="button" data-check>Check again</button>' : ''}</div>`);
       out.push(fold(g.id, good, g.info ? good.filter((m) => !g.info[m]?.old).length : 6, (n) => (g.info ? `${n} older` : `${n} more`), g), fold(g.id + '!', broke, 0, (n) => `${n} not answering right now`, g));
     }
     if (strangers.length) out.push('<div class="mp-sec"><span class="name">Run by strangers</span><span>Pollinations users host these. The names may not be true, and the host can read what you send.</span></div>', fold('strangers', strangers, 0, (n) => `Show ${n}`));
     if (missing.length) out.push('<div class="mp-sec"><span class="name">Not set up</span></div>');
     for (const [g, p] of missing) out.push(g.engine || g.local
-      ? `<div class="mrow locked"><span class="mn">${esc(g.name)}, ${g.engine ? 'not installed' : 'not running'}</span>${g.signup ? `<a class="mini" href="${esc(g.signup)}" target="_blank" rel="noreferrer">Get it</a>` : ''}</div>`
+      ? `<div class="mrow locked"><span class="mn">${esc(g.name)}, ${g.engine === 'member' ? 'not linked' : g.engine ? 'not installed' : 'not running'}</span>${g.engine === 'member' ? '<button class="mini" type="button" data-link>Link</button>' : g.signup ? `<a class="mini" href="${esc(g.signup)}" target="_blank" rel="noreferrer">Get it</a>` : ''}</div>`
       : `<div class="keyline" data-prov="${g.id}"><input type="password" placeholder="Paste your ${esc(g.name)} key" autocomplete="off" spellcheck="false">${(p.extraEnv || []).map((x) => `<input data-extra="${x}" placeholder="${x}" autocomplete="off" spellcheck="false">`).join('')}<button class="btn" type="button" data-savekey>Save</button>${g.signup ? `<a class="mini" href="${esc(g.signup)}" target="_blank" rel="noreferrer">Get one</a>` : ''}</div>`);
     if (q && !rows && S.catalog) out.push(`<div class="mp-empty">No model matches “${esc(q)}”.</div>`);
     body.innerHTML = out.join('');
     $('#mp-note').textContent = S.current ? 'Changes apply to this chat' : 'Applies to the new chat';
     mpHl = -1;
 
+    body.querySelectorAll('[data-link]').forEach((b) => { b.onclick = (e) => { e.stopPropagation(); openSettings('keys'); }; });
     body.querySelectorAll('[data-check]').forEach((b) => { b.onclick = (e) => { e.stopPropagation(); checkModels(true); }; });
     body.querySelectorAll('[data-unfold]').forEach((b) => { b.onclick = (e) => { e.stopPropagation(); const k = b.dataset.unfold, top = body.scrollTop; if (S.unfold.has(k)) S.unfold.delete(k); else S.unfold.add(k); renderPicker(); body.scrollTop = top; }; });
     body.querySelectorAll('[data-effort]').forEach((b) => { b.onclick = async (e) => { e.stopPropagation(); await setEffort(b.dataset.effort); $(`[data-effort="${b.dataset.effort}"]`, body)?.focus(); }; });
@@ -1103,16 +1158,44 @@
   function openSettings(tab = 'keys') {
     closePops();
     const d = $('#settings');
-    if (!d.open) d.showModal();
+    if (!d.open) { S.members = null; S.linking = null; d.showModal(); }
     showTab(tab);
   }
+  /** The memberships in Settings: linked, or the steps that are left. */
+  async function drawMembers() {
+    const ul = $('#members'); if (!ul) return;
+    try { if (!S.members) S.members = (await api('/api/members')).members; } catch (e) { ul.innerHTML = `<li><span></span><div class="pf">${esc(e.message)}</div></li>`; return; }
+    const cmd = (say, c) => `<li><span>${say}</span><code>${esc(c)}</code><button class="mini" type="button" data-copy="${esc(c)}">Copy</button></li>`;
+    ul.innerHTML = S.members.map((m) => {
+      const open = S.linking === m.id && !m.linked, busy = S.linkBusy === m.id;
+      const say = m.linked ? `Linked${m.plan ? `, ${esc(m.plan[0].toUpperCase() + m.plan.slice(1))} plan` : ''}` : m.asked && m.installed && !m.signedIn ? 'Signed out' : '';
+      const used = m.linked && m.limit ? `, ${m.limit.used}% used${m.limit.resets ? `, resets ${new Date(m.limit.resets).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}` : ''}` : '';
+      return `<li><span class="sdot ${m.linked ? 'ok' : ''}"></span><div><div class="pn">${esc(m.name)}</div><div class="pf">${esc(m.about)}${used}</div></div>
+        <div class="pa">${say ? `<span class="state">${say}</span>` : ''}${m.linked ? `<button class="btn" type="button" data-use="${m.id}">Use it</button><button class="btn" type="button" data-unlink="${m.id}">Unlink</button>` : `<button class="btn" type="button" data-open="${m.id}" aria-expanded="${open}">${open ? 'Close' : 'Link'}</button>`}</div>
+        ${open ? `<div class="mem-steps"><ol>${m.installed ? '' : m.install ? cmd(`Install ${esc(m.program)}. Run this in a terminal.`, m.install) : `<li><span>Install ${esc(m.program)} from <a href="${esc(m.site)}" target="_blank" rel="noreferrer">its website</a>.</span></li>`}${cmd(`Sign in. Run this in a terminal${m.then ? `, then type ${esc(m.then)}` : ''}, and follow what it says.`, m.login)}<li><span>Come back here.</span><button class="btn primary" type="button" data-go="${m.id}" ${busy ? 'disabled' : ''}>${busy ? 'Asking…' : 'Check and link'}</button></li></ol>
+          ${S.linkError ? `<p class="mem-err" role="alert">${esc(S.linkError)}</p>` : ''}<p class="pf">Checking sends no message, so it uses none of your plan. <a href="${esc(m.site)}" target="_blank" rel="noreferrer">About ${esc(m.program)}</a></p></div>` : ''}</li>`;
+    }).join('');
+    const on = (k, fn) => ul.querySelectorAll(`[data-${k}]`).forEach((b) => { b.onclick = () => fn(b.dataset[k], b); });
+    const took = (r) => { S.members = r.members; S.st = r.state; S.catalog = null; refreshChrome(); showHelloIfNeeded(); };
+    on('open', (id) => { S.linking = S.linking === id ? null : id; S.linkError = ''; drawMembers(); });
+    on('copy', (c, b) => { navigator.clipboard.writeText(c).then(() => { b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy'; }, 1200); }).catch(() => toast('Could not copy')); });
+    on('go', async (id) => {
+      S.linkBusy = id; S.linkError = ''; drawMembers();
+      try { const r = await api('/api/members/link', { id }); took(r); S.linking = null; toast(`${r.member.name} is linked`, { label: 'Use it', run: () => useMember(id) }); } catch (e) { S.linkError = e.message; try { S.members = (await api('/api/members')).members; } catch {} }
+      S.linkBusy = null; drawMembers();
+    });
+    on('use', useMember);
+    on('unlink', async (id) => { try { took(await api('/api/members/unlink', { id })); toast(`Conduit no longer uses ${provName(id)}. You are still signed in there.`); } catch (e) { toast(e.message); } drawMembers(); });
+  }
+  async function useMember(id) { if (await pickModel({ provider: id, model: id }) === false) return; $('#settings').close(); toast(`Using ${provName(id)}`); $('#input').focus(); }
+
   function showTab(tab) {
     document.querySelectorAll('#tabs [data-tab]').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
     const body = $('#tab-body');
     const st = S.st;
     if (tab === 'keys') {
       const cloud = st.providers.filter((p) => !p.local && !p.engine);
-      const other = st.providers.filter((p) => p.local || p.engine);
+      const other = st.providers.filter((p) => p.local || p.engine === 'opencode'), claude = st.providers.filter((p) => p.engine === 'claude');
       const row = (p) => {
         let action;
         if (p.id === 'claude' && p.ready) action = `<span class="state">${!S.claude?.signedIn ? 'Not signed in' : S.claude.chats && S.claude.board ? 'Connected' : 'Installed'}</span>${S.claude?.chats ? '<button class="btn" type="button" data-cc="off">Stop listing its chats</button>' : '<button class="btn" type="button" data-cc="on">Connect</button>'}`;
@@ -1122,10 +1205,13 @@
         else if (p.fromEnv) action = '<span class="state">Key from environment</span>';
         else if (p.ready && S.replacing !== p.id) action = `<span class="state">Key saved</span><button class="btn" type="button" data-replace="${p.id}">Replace</button><button class="btn" type="button" data-forget="${p.id}">Remove</button>`;
         else action = `<input class="field" type="password" placeholder="${p.ready ? 'New key' : 'API key'}" data-key="${p.id}" autocomplete="off" spellcheck="false">${(p.extraEnv || []).map((x) => `<input class="field" placeholder="${x}" data-extra-for="${p.id}" data-extra="${x}" autocomplete="off" spellcheck="false">`).join('')}<button class="btn" type="button" data-save="${p.id}">Save</button>${p.signup ? `<a href="${esc(p.signup)}" target="_blank" rel="noreferrer">${p.ready ? 'Get another key' : 'Get a free key'}</a>${p.ready ? `<button class="mini" type="button" data-keep>Cancel</button>` : ''}` : ''}`;
-        return `<li class="${(p.extraEnv || []).length && !p.ready ? 'wide' : ''}"><span class="sdot ${p.ready ? 'ok' : ''}"></span><div><div class="pn">${esc(p.name)}</div><div class="pf">${esc(p.free || '')}</div></div><div class="pa">${action}</div></li>`;
+        return `<li class="${(p.extraEnv || []).length && !p.ready ? 'wide' : ''}"><span class="sdot ${p.ready && (p.id !== 'claude' || S.claude?.signedIn) ? 'ok' : ''}"></span><div><div class="pn">${esc(p.name)}</div><div class="pf">${esc(p.free || '')}</div></div><div class="pa">${action}</div></li>`;
       };
       body.innerHTML = `<h2>Models &amp; keys</h2><p class="muted">Keys stay on this computer, in ${esc(st.config)}. Every provider here has a free tier.</p>
+        <h3 id="mem-h">Memberships</h3><p class="muted">Use a plan you already have. Each one works through the company's own program, which keeps your sign-in. Conduit never sees it.</p>
+        <ul class="plist">${claude.map(row).join('')}</ul><ul class="plist" id="members"></ul>
         <h3>Cloud providers</h3><ul class="plist">${cloud.map(row).join('')}</ul><h3>No key needed</h3><ul class="plist">${other.map(row).join('')}</ul>`;
+      drawMembers();
       body.querySelectorAll('[data-save]').forEach((b) => {
         b.onclick = async () => {
           const id = b.dataset.save;
@@ -1170,9 +1256,26 @@
     } else if (tab === 'project') {
       body.innerHTML = `<h2>Project</h2><p class="muted">Chats read and change files in this folder. Files outside it always need your OK.</p>
         <div style="display:flex;gap:8px"><input class="field" id="cwd-field" value="${esc(st.cwd)}" spellcheck="false"><button class="btn primary" type="button" id="cwd-save">Change</button></div>
+        <h3>Check after edits</h3><div id="check-box"></div>
         <h3>About</h3><p class="muted">${esc(st.app)} ${esc(st.version)} · settings in ${esc(st.config)}</p>`;
       $('#cwd-save', body).onclick = () => openProject($('#cwd-field', body).value);
+      drawCheck();
     }
+  }
+  /** The command Conduit runs after a model changes files, for this project only. */
+  async function drawCheck() {
+    let c; try { c = await api('/api/check'); } catch (e) { return toast(e.message); }
+    const box = $('#check-box'); if (!box) return;
+    box.innerHTML = `<p class="muted">When a model has changed files, Conduit runs this command and hands back whatever fails, up to two times. In Ask mode it asks before each run. A test command runs this project's own code.</p>
+      <div style="display:flex;gap:8px"><input class="field" id="check-field" placeholder="npm test" aria-label="Command that checks this project" maxlength="500" spellcheck="false"><button class="btn primary" type="button" id="check-save">Save</button>${c.command ? '<button class="btn" type="button" id="check-off">Turn off</button>' : ''}</div>
+      ${c.suggest.length && !c.command ? `<div class="check-from"><span>Found in package.json</span>${c.suggest.map((s) => `<button class="mini" type="button" data-s="${esc(s)}">${esc(s)}</button>`).join('')}</div>` : ''}
+      ${c.changed ? '<p class="muted">The scripts in package.json changed since you saved this. Conduit asks again before it runs. Save to accept the new ones.</p>' : ''}`;
+    const f = $('#check-field', box); f.value = c.command;
+    const save = async (command) => { try { await api('/api/check', { command }); toast(command ? 'Saved. Conduit checks its edits here' : 'Turned off for this project'); drawCheck(); } catch (e) { toast(e.message); } };
+    $('#check-save', box).onclick = () => { const t = f.value.trim(); if (!t) return f.focus(); save(t); };
+    f.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#check-save', box).click(); } };
+    if ($('#check-off', box)) $('#check-off', box).onclick = () => save('');
+    box.querySelectorAll('[data-s]').forEach((b) => { b.onclick = () => { f.value = b.dataset.s; f.focus(); }; });
   }
   async function openProject(path) {
     try {
@@ -1330,6 +1433,8 @@
       { label: 'Layout: map and code only', hint: 'Ctrl J', run: () => ide.setView('code') },
       { label: 'Show or hide the side panel', hint: 'Ctrl B', run: () => ide.toggleSide() },
       { label: 'Regenerate last answer', hint: '', run: () => v && regenerate(v), off: !v || v.busy },
+      { label: 'Shorten this chat into notes', hint: '/compact', run: () => compactChat(v), off: !v || v.busy },
+      { label: 'Check edits with a command', hint: '', run: () => openSettings('project') },
       { label: 'Export this chat as Markdown', hint: '', run: () => exportChat(), off: !v },
       { label: 'Settings: models and keys', hint: '', run: () => openSettings('keys') },
       { label: 'Settings: helper model', hint: '', run: () => openSettings('helper') },

@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { HOME } from './config.js';
 import { opencodeBin, opencodeModels } from './engines/opencode.js';
+import { MEMBERS, memberUp, memberModels } from './engines/members.js';
 import { claudeUp, claudeModels, CLAUDE_MODELS, EFFORTS } from './engines/claude.js';
 import { isLocalUrl } from './safe.js';
 
@@ -116,7 +117,8 @@ export const PROVIDERS = [
     id: 'opencode', name: 'OpenCode', engine: 'opencode', keyless: true, signup: 'https://opencode.ai',
     free: 'Free models through OpenCode, no key needed',
     models: ['opencode/deepseek-v4.1-flash-free', 'opencode/big-pickle'],
-    onlyFree: (m) => /(?:\/free|:free|-free)$|^opencode\/big-pickle$/i.test(modelId(m)),
+    // A Go membership is a flat price, and OpenCode lists its models only once someone has signed in to it.
+    onlyFree: (m) => /(?:\/free|:free|-free)$|^opencode\/big-pickle$|^opencode-go\//i.test(modelId(m)),
   },
   {
     // Never on a route by itself: it uses the user's own plan, so they pick it.
@@ -126,6 +128,8 @@ export const PROVIDERS = [
     // Fable is billed on top of the plan, as usage credits.
     onlyFree: (m) => !/fable/i.test(modelId(m)),
   },
+  // Other memberships. Also never on a route by themselves, and only once the user has linked them.
+  ...MEMBERS.map((m) => ({ id: m.id, name: m.name, engine: 'member', keyless: true, signup: m.site, free: m.plan, models: [m.id] })),
   {
     id: 'ollama', name: 'Ollama (this PC)', baseURL: 'http://127.0.0.1:11434/v1',
     keyless: true, local: true, signup: 'https://ollama.com/download',
@@ -222,11 +226,11 @@ export function pruneRoute(route, cfg = {}) {
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
-  }).map((r) => ({ provider: r.provider, model: String(r.model), ...(r.provider === 'claude' && EFFORTS.includes(r.effort) ? { effort: r.effort } : {}) }));
+  }).map((r) => ({ provider: r.provider, model: String(r.model), ...(['claude', 'member'].includes(byId(r.provider).engine) && EFFORTS.includes(r.effort) ? { effort: r.effort } : {}) }));
 }
 
-/** Is the program behind an engine installed? */
-export const engineUp = (p) => (p.engine === 'claude' ? claudeUp() : !!opencodeBin());
+/** Is the program behind an engine installed? A membership also has to be linked. */
+export const engineUp = (p) => (p.engine === 'claude' ? claudeUp() : p.engine === 'member' ? memberUp(p.id) : !!opencodeBin());
 
 /** Models on Pollinations that a stranger runs. The name is whatever they typed, and they can read what is sent. */
 export const isCommunity = (model) => /^community\//i.test(String(model));
@@ -246,6 +250,7 @@ export const knownModels = (p) => cache.get(p.id)?.models || p.models;
 /** Ask a provider for its live model list. Falls back to the built-in suggestions. */
 export async function listModels(p, cfg = {}, { timeout = 6000 } = {}) {
   if (p.engine === 'claude') return (await claudeModels()).map((m) => m.id).filter((m) => modelAllowed(p, m));
+  if (p.engine === 'member') return memberModels(p.id).map((m) => m.id);
   if (p.engine === 'opencode') { const l = (await opencodeModels()).filter((m) => modelAllowed(p, m)); return l.length ? l : p.models.slice(); }
   const hit = cache.get(p.id);
   if (hit && Date.now() - hit.at < 10 * 60_000) return hit.models;
@@ -296,7 +301,7 @@ const refused = async (res) => res.status === 401 || res.status === 403 || (res.
  * Network failures keep the key ("saved, could not check") instead of throwing it away.
  */
 export async function verifyProvider(p, cfg = {}, { timeout = 20_000 } = {}) {
-  if (p.engine) { const up = engineUp(p); return { ok: up, note: `${p.name} ${up ? 'installed' : 'not installed'}` }; }
+  if (p.engine) { const up = engineUp(p); return { ok: up, note: `${p.name} ${p.engine === 'member' ? (up ? 'linked' : 'not linked') : up ? 'installed' : 'not installed'}` }; }
   if (p.local) { const up = await localUp(p); return { ok: up, note: up ? 'running' : 'not running' }; }
   const key = keyFor(p, cfg);
   const source = keySource(p, cfg);

@@ -46,6 +46,7 @@ Free tiers change often; these were checked in December 2026. Conduit reads each
 
 - **Works like the agents you know.** It reads and searches your code, edits files, runs commands, checks its work, and shows every change as a diff. It follows `AGENTS.md` and `CLAUDE.md`.
 - **Keeps going.** Rate limits, used-up credit, outages and models that hang all move the work to the next wire. If every model is at a short limit, Conduit waits and carries on by itself.
+- **Tries again elsewhere.** Send the same message to another model in one click. The first try's edits are put back first.
 - **Takes it back.** In the desktop app, each answer lists the files it changed, with one Undo button for all of them.
 - **Asks first.** You approve each edit and command, or allow a kind of step for the rest of the chat.
 - **Works as a team.** Give one job to Claude Code and several free models, watch their cursors move over your files, and read what they found on one shared board. [More about it](docs/team.md).
@@ -53,6 +54,8 @@ Free tiers change often; these were checked in December 2026. Conduit reads each
 - **Skips models that never answer.** It tries NVIDIA's models for you, puts the working ones first and moves past the rest.
 - **Runs helpers.** For a big job, helper agents read different parts of the code at the same time.
 - **Runs Claude Code.** Pick any Claude model your plan offers, and how much effort it puts in, and it works inside Conduit on your own Claude plan, with Conduit's permission prompts. When it hits its limit, the next model on the route carries on.
+- **Uses the plans you have.** Link ChatGPT, GitHub Copilot, Google Antigravity or Kimi through the company's own signed-in program. Conduit never sees your sign-in. New, and not yet tried with every real account. [More about it](docs/memberships.md).
+- **Checks its edits.** It tells the model when an edit breaks a file, and can run your test command after changes and hand back what failed.
 - **Finds a stand-in.** When a model stops answering, Conduit looks for the same model at another provider you have a key for.
 - **Tests itself.** **Settings, Test everything** tries each model and key, Claude Code, Git and the terminal, and says what to fix.
 - **Drives OpenCode.** Pick an `opencode/…` model and its agent runs inside Conduit, with Conduit's permission prompts.
@@ -104,6 +107,9 @@ The same agent in a workspace: file tree, editor tabs, search, git changes and a
 | `@` and `!` | add a file; run a shell command yourself |
 | `/route`, `/fallback` | change the order; add a backup model |
 | `/undo`, `/diff`, `/review` | take back, see or review changes |
+| `/link`, `/unlink` | use a membership, or stop using it |
+| `/check` | set a command that checks each change, such as `npm test` |
+| `/compact` | turn a long chat into notes |
 | `/doctor` | check keys, models and timeouts |
 
 ## Before you trust it

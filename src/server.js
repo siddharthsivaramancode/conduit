@@ -6,6 +6,7 @@ import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { checkFor, scriptsHash, setCheck, suggestChecks } from './check.js';
 import { Agent, defaultRoute } from './agent.js';
 import { PROVIDERS, byId, isCommunity, ready, listModels, localUp, useCustom, pruneRoute, modelAllowed, verifyProvider, keySource, keyNames } from './providers.js';
 import { wireOf } from './tui/brand.js';
@@ -20,6 +21,7 @@ import { actOf, brain, followClaude, hasClaude, inProject as onMap, recall } fro
 import { boardFile, brief, clearBoard, post, readBoard, runClaude } from './team.js';
 import { claudePath, claudePlan, claudeStatus, linkBoard, runClaudeCode } from './engines/claude.js';
 import { runOpenCode } from './engines/opencode.js';
+import { linkMember, memberList, memberModel, memberModels, runMember, unlinkMember } from './engines/members.js';
 import { VERSION, APP } from './meta.js';
 
 const UI = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ui');
@@ -124,7 +126,7 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
   }
 
   function wire(agent) {
-    agent.on('tool', (d) => { if (d.name !== 'task') act(agent.jobAs || { id: agent.id, name: (agent.via || agent.route[0])?.provider === 'claude' ? 'Claude Code' : String(agent.via?.model || agent.route[0]?.model || 'Conduit').split('/').pop().replace(/[:-]free$/, ''), wire: wireOf(agent.via?.provider || agent.route[0]?.provider) }, actOf(String(d.name), { path: d.target })); });
+    agent.on('tool', (d) => { if (d.name !== 'task') for (const f of d.files?.length > 1 ? d.files : [d.target]) act(agent.jobAs || { id: agent.id, name: (agent.via || agent.route[0])?.provider === 'claude' ? 'Claude Code' : byId((agent.via || agent.route[0])?.provider)?.engine === 'member' ? memberModel((agent.via || agent.route[0]).provider, (agent.via || agent.route[0]).model) : String(agent.via?.model || agent.route[0]?.model || 'Conduit').split('/').pop().replace(/[:-]free$/, ''), wire: wireOf(agent.via?.provider || agent.route[0]?.provider) }, actOf(String(d.name), { path: f })); });
     for (const e of ['done', 'error']) agent.on(e, () => { if (!agent.jobAs) broadcast('team_act', { id: agent.id, kind: 'gone', at: Date.now() }); });
     for (const e of EVENTS) agent.on(e, (d) => broadcast(e, e === 'error' ? { message: d.message, changed: d.changed, turn: d.turn } : e === 'notice' ? { message: d } : d, agent.id));
     for (const e of ['done', 'error', 'permission', 'answered']) agent.on(e, () => broadcast('chats', chatList()));
@@ -236,15 +238,17 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
 
   // ---------- testing everything ----------
   const name = (m) => String(m).split('/').pop().replace(/[:-]free$/, '');
+  const PLAN = 'one short question, on your plan';
   async function testList() {
     const out = [], route = cfg.route?.length ? pruneRoute(cfg.route, cfg) : await defaultRoute(cfg), had = new Set();
     route.forEach((r) => { const p = byId(r.provider); if (!p) return; had.add(p.id); out.push({ id: `model:${r.provider}/${r.model}`, group: 'Your route', name: r.model === 'default' ? 'Claude Code' : name(r.model), on: p.name, wire: wireOf(p.id), provider: p.id, ...r }); });
     for (const p of PROVIDERS) {
+      if (p.engine === 'member') { if (!had.has(p.id) && ready(p, cfg)) out.push({ id: `model:${p.id}/${p.id}`, group: 'Memberships', name: p.name, on: PLAN, wire: wireOf(p.id), provider: p.id, model: p.id }); continue; }
       if (had.has(p.id) || p.engine === 'claude' || !(p.local ? await localUp(p) : ready(p, cfg))) continue;
       const list = sortByHealth(p.id, offered(p, await listModels(p, cfg)));
       if (list[0]) out.push({ id: `model:${p.id}/${list[0]}`, group: 'Other keys', name: p.name, on: name(list[0]), wire: wireOf(p.id), provider: p.id, model: list[0] });
     }
-    if (!had.has('claude')) out.push({ id: 'model:claude/haiku', group: 'Claude Code', name: 'Claude Code', on: 'one short question, on your plan', wire: CLAUDE_WIRE, provider: 'claude', model: 'haiku' });
+    if (!had.has('claude')) out.push({ id: 'model:claude/haiku', group: 'Claude Code', name: 'Claude Code', on: PLAN, wire: CLAUDE_WIRE, provider: 'claude', model: 'haiku' });
     out.push({ id: 'files', group: 'This project', name: 'Reading files', on: '' }, { id: 'git', group: 'This project', name: 'Git', on: '' }, { id: 'terminal', group: 'This project', name: 'Running a command', on: '' });
     return out;
   }
@@ -259,7 +263,7 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
       try {
         // An empty folder and no saved session, so a test leaves nothing behind and sees nothing of the project.
         const cwd = path.join(os.tmpdir(), 'conduit-test'); fs.mkdirSync(cwd, { recursive: true });
-        const r = await (p.engine === 'claude' ? runClaudeCode : runOpenCode)({ cwd, model: p.engine === 'claude' ? 'haiku' : t.model, text: 'Reply with the single word: ready', mode: 'plan', signal: ctl.signal, emit() {}, ask: async () => 'no', keep: false, secretNames: keyNames() });
+        const r = await (p.engine === 'claude' ? runClaudeCode : p.engine === 'member' ? (o) => runMember(p.id, o) : runOpenCode)({ cwd, model: p.engine === 'claude' ? 'haiku' : t.model, text: 'Reply with the single word: ready', mode: 'plan', signal: ctl.signal, emit() {}, ask: async () => 'no', keep: false, secretNames: keyNames() });
         return r.aborted ? { ok: false, note: 'No answer in 60 seconds' } : { ok: !!r.text.trim(), note: r.text.trim() ? 'Answers' : 'It gave an empty answer' };
       } catch (e) { return { ok: false, note: plain(e.message).slice(0, 200) }; } finally { clearTimeout(timer); }
     }
@@ -281,7 +285,7 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
         const ok = p.local ? await localUp(p) : ready(p, cfg);
         const models = offered(p, ok ? await listModels(p, cfg) : p.models.slice());
         const health = {}; for (const m of models) { const s = healthOf({ provider: p.id, model: m }); if (s) health[m] = { state: s.state, ms: s.ms }; }
-        return { id: p.id, name: p.name, free: p.free, ready: ok, engine: p.engine || null, local: !!p.local, signup: p.signup, models: sortByHealth(p.id, models), community: models.filter(isCommunity), health, ...(p.engine === 'claude' ? { info: Object.fromEntries(claudePlan().map((m) => [m.id, m])) } : {}), probe: ok && !!p.probe, stale: ok && needsCheck(p, models) };
+        return { id: p.id, name: p.name, free: p.free, ready: ok, engine: p.engine || null, local: !!p.local, signup: p.signup, models: sortByHealth(p.id, models), community: models.filter(isCommunity), health, ...(p.engine === 'claude' || p.engine === 'member' ? { info: Object.fromEntries((p.engine === 'claude' ? claudePlan() : memberModels(p.id)).map((m) => [m.id, m])) } : {}), probe: ok && !!p.probe, stale: ok && needsCheck(p, models) };
       }));
       return { groups };
     },
@@ -295,6 +299,10 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
     /** Everything worth testing, in the order it is used. The page asks for each one by its id, so results show as they come. */
     'GET /api/test': async () => ({ items: await testList() }),
     'POST /api/test': async (b) => { const t = (await testList()).find((x) => x.id === b.id); if (!t) throw new Error('Unknown test'); const at = Date.now(); const r = await runTest(t); return { ms: Date.now() - at, ...r }; },
+    /** Memberships, each through the company's own program. Linking only asks that program who is signed in; signing in stays with the user. */
+    'GET /api/members': async () => ({ members: memberList() }),
+    'POST /api/members/link': async (b) => { const m = await linkMember(String(b.id || ''), { secretNames: keyNames() }); return { member: m, members: memberList(), state: await state() }; },
+    'POST /api/members/unlink': async (b) => { unlinkMember(String(b.id || '')); return { members: memberList(), state: await state() }; },
     'GET /api/claude': async () => ({ ...(await claudeStatus()), chats: !!cfg.brain?.claude, history: hasClaude() }),
     /** One press: show its chats and give it the shared board. Signing in stays with the user. */
     'POST /api/claude/connect': async () => {
@@ -476,8 +484,12 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
     'POST /api/chat/regenerate': async (b) => {
       const a = chatOf(b.id);
       if (a.busy) throw new Error('Still working on the last message.');
-      if (!a.messages.some((m) => m.role === 'user')) throw new Error('Nothing to run again');
-      a.regen(b.text === undefined ? undefined : String(b.text)).catch((e) => broadcast('error', { message: e.message }, a.id));
+      const plan = a.regenPlan();
+      // Asked first, so the page can check with the user before anything is thrown away.
+      if (b.check) return { touched: plan.touched, lost: plan.lost, ran: plan.ran };
+      let first;
+      if (b.first) { [first] = cleanRoute([b.first]); if (!first) throw new Error('That model is not ready to use'); }
+      a.regen(b.text === undefined ? undefined : String(b.text), { first }).catch((e) => broadcast('error', { message: e.message }, a.id));
       setTimeout(() => broadcast('chats', chatList()), 50);
       return { ok: true };
     },
@@ -487,6 +499,18 @@ export async function startApp({ cwd = process.cwd(), open = true, port = 0, qui
       a.send(String(b.text)).catch((e) => broadcast('error', { message: e.message }, a.id));
       setTimeout(() => broadcast('chats', chatList()), 50);
       return { ok: true };
+    },
+    'POST /api/chat/compact': async (b) => {
+      const a = chatOf(b.id), run = a.compact();
+      broadcast('chats', chatList());
+      try { return await run; } finally { broadcast('chats', chatList()); }
+    },
+    /** The command that checks this project after edits. It is kept in the user's settings, never read from the project. */
+    'GET /api/check': async () => { const c = checkFor(cfg, project); return { command: c?.command || '', changed: !!c && c.scripts !== scriptsHash(project), suggest: suggestChecks(project) }; },
+    'POST /api/check': async (b) => {
+      cfg = update((x) => { setCheck(x, project, b.command); });
+      for (const c of chats.values()) c.cfg = cfg;
+      return { command: checkFor(cfg, project)?.command || '' };
     },
     'POST /api/chat/abort': async (b) => { chatOf(b.id).abort(); return { ok: true }; },
     'POST /api/chat/answer': async (b) => { if (!['yes', 'always', 'no'].includes(b.answer)) throw new Error('Unknown answer'); chatOf(b.id).answer(String(b.pid), b.answer); return { ok: true }; },
