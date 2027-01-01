@@ -168,3 +168,14 @@ test('/link, /unlink and /check work in both terminal apps', async (t) => {
   t.mock.method(process, 'exit', () => {});
   await drive((i, o) => tui({ cwd: project, stdin: i, stdout: o, mode: 'ask' }), '\r', true);
 });
+
+test('the Codex desktop app for Windows counts as installed, newest copy first', { skip: process.platform !== 'win32' }, async () => {
+  const { execFileSync } = await import('node:child_process');
+  const local = path.join(base, 'codex-app'), copy = (n, at) => { const d = path.join(local, 'OpenAI', 'Codex', 'bin', n); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'codex.exe'), ''); fs.utimesSync(path.join(d, 'codex.exe'), at, at); };
+  copy('b-old', 1000); copy('a-new', 2000); fs.mkdirSync(path.join(local, 'OpenAI', 'Codex', 'bin', 'empty'));
+  const look = `const m = await import(${JSON.stringify(new URL('../src/engines/members.js', import.meta.url).href)}); console.log(JSON.stringify([m.member('chatgpt').also(), m.memberList().find((x) => x.id === 'chatgpt').installed]));`;
+  const ask = (dir) => JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', look], { env: { ...process.env, PATH: '', Path: '', LOCALAPPDATA: dir }, encoding: 'utf8' }));
+  const [files, installed] = ask(local);
+  assert.deepEqual(files.map((f) => path.basename(path.dirname(f))), ['a-new', 'b-old']); assert.equal(installed, true);
+  assert.deepEqual(ask(path.join(base, 'nothing')), [[], false]);
+});

@@ -9,8 +9,16 @@ import { runAcp, checkAcp } from './acp.js';
 import { failed } from './rpc.js';
 
 const WIN = process.platform === 'win32';
+/** Every dir/<any folder>/file, the most recently changed one first. */
+function newest(dir, file) {
+  if (!WIN || !dir) return [];
+  let names = []; try { names = fs.readdirSync(dir); } catch {}
+  return names.flatMap((n) => { const f = path.join(dir, n, file); try { return [{ f, at: fs.statSync(f).mtimeMs }]; } catch { return []; } }).sort((a, b) => b.at - a.at).map((x) => x.f);
+}
 export const MEMBERS = [
   { id: 'chatgpt', name: 'ChatGPT', program: 'Codex', bin: 'codex', plan: 'Your ChatGPT plan, through Codex', install: 'npm install -g @openai/codex', login: 'codex login', site: 'https://github.com/openai/codex',
+    // The Codex desktop app for Windows keeps its own copy of the program, in a folder named after the build. Newest first.
+    also: () => newest(process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'OpenAI', 'Codex', 'bin'), 'codex.exe'),
     // With a key in reach, Codex could bill that instead of using the plan.
     drop: ['OPENAI_API_KEY', 'CODEX_API_KEY'], check: checkCodex, run: runCodex },
   { id: 'copilot', name: 'GitHub Copilot', program: 'Copilot', bin: 'copilot', args: ['--acp'], plan: 'Your Copilot plan, free or paid', install: 'npm install -g @github/copilot', login: 'copilot login', site: 'https://github.com/github/copilot-cli',

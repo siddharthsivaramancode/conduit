@@ -11,6 +11,8 @@ It never signs in for you and never reads your sign-in. Each membership works th
 | GitHub Copilot, free or paid | [Copilot CLI](https://github.com/github/copilot-cli) | `npm install -g @github/copilot` | `copilot login` |
 | Google | [Antigravity](https://antigravity.google) | from its website | `agy login` |
 | Kimi | [Kimi Code](https://www.kimi.com/code) | `npm install -g @moonshot-ai/kimi-code` | `kimi`, then `/login` |
+
+On Windows, the Codex desktop app is enough: if you are signed in there, press **Link** and skip the install.
 | OpenCode Go | [OpenCode](https://opencode.ai) | from its website | `opencode auth login` |
 
 ## Link one
